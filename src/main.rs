@@ -1431,6 +1431,7 @@ fn apply_dark_glass_theme(ctx: &egui::Context) {
     style.text_styles.insert(TextStyle::Small, FontId::proportional(11.5));
     style.text_styles.insert(TextStyle::Monospace, FontId::monospace(12.5));
     style.text_styles.insert(TextStyle::Heading, FontId::proportional(22.0));
+    style.spacing.scroll.floating = false;
     style.spacing.scroll.bar_width = 12.0;
     style.spacing.scroll.handle_min_length = 40.0;
     style.spacing.scroll.bar_inner_margin = 4.0;
@@ -1986,7 +1987,7 @@ impl eframe::App for GameVaultApp {
 
         // Left Sidebar
         egui::SidePanel::left("sidebar")
-            .exact_width(248.0)
+            .exact_width(256.0)
             .frame(
                 egui::Frame::new()
                     .fill(BG_SIDEBAR)
@@ -1994,6 +1995,10 @@ impl eframe::App for GameVaultApp {
                     .stroke(Stroke::new(1.0_f32, BORDER_SUBTLE)),
             )
             .show(ctx, |ui| {
+                ui.spacing_mut().scroll.floating = false;
+                ui.spacing_mut().scroll.bar_width = 6.0;
+                ui.spacing_mut().scroll.bar_inner_margin = 5.0;
+                ui.spacing_mut().scroll.bar_outer_margin = 2.0;
                 ScrollArea::vertical()
                     .id_salt("sidebar_scroll")
                     .auto_shrink([false, false])

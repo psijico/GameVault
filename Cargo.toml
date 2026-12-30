@@ -1,6 +1,6 @@
 [package]
 name = "gamevault-native"
-version = "1.2.1"
+version = "1.2.2"
 edition = "2021"
 description = "Pure Native Rust GameVault desktop game library (eframe/egui, zero WebView)"
 license = "MIT"
