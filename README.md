@@ -18,7 +18,7 @@ A fast, lightweight, **pure native Rust** desktop game library & launcher for Wi
 ## Download & Install
 
 ### Direct Download (Recommended)
-Grab the latest standalone portable Windows executable from the [Releases page](https://github.com/psijico/GameVault/releases/latest) (`GameVault-v1.1.3-Windows-x64.exe`). No installer or extra runtime required.
+Grab the latest standalone portable Windows executable from the [Releases page](https://github.com/psijico/GameVault/releases/latest) (`GameVault-v1.2.0-Windows-x64.exe`). No installer or extra runtime required.
 
 ### Scoop
 ```powershell
@@ -34,7 +34,7 @@ Because GameVault is a free, open-source indie project without a paid Authentico
 - Click **More info → Run anyway** to launch the downloaded executable.
 - You can verify the binary's **SHA-256 checksum** against the hash published on each [GitHub Release](https://github.com/psijico/GameVault/releases/latest):
   ```powershell
-  Get-FileHash .\GameVault-v1.1.3-Windows-x64.exe -Algorithm SHA256
+  Get-FileHash .\GameVault-v1.2.0-Windows-x64.exe -Algorithm SHA256
   ```
 - Prefer to compile it yourself? See [Building from Source](#building-from-source) below (`cargo build --release`).
 
@@ -51,6 +51,8 @@ Because GameVault is a free, open-source indie project without a paid Authentico
 - **System Tray & Quick-Launch**: Optional minimize-to-tray with a dynamic right-click menu listing your most recent and favorite games.
 - **Theme & UI Scale**: 5 accent color themes plus automatic or manual UI scaling (`90%–130%`).
 - **Backup, Portable Mode & Auto-Updater**: Library JSON export/import, optional **Portable Mode**, and a built-in GitHub self-updater with SHA-256 verification and automatic in-place restart.
+- **Gamepad / Controller Navigation (XInput)**: Browse your library, switch views (`LB`/`RB`), open details (`A`), quick-launch (`X`), trigger Surprise Me (`Y`), and go back (`B`) with an Xbox/XInput controller.
+- **Playtime Stats & Gaming Wrapped Dashboard**: Track total playtime, library footprint, average rating, collection progress, launcher breakdown charts, most played titles, top-rated gems, and recent play sessions.
 - **Storage & Cleanup**: Indexed folder sizes per drive with one-click Open Folder and Uninstall actions.
 
 ## Portable Mode

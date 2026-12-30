@@ -2,6 +2,7 @@
 
 mod core;
 mod covers;
+mod gamepad;
 mod tray;
 
 use std::collections::{HashMap, HashSet};
@@ -41,6 +42,7 @@ use crate::core::updater::{
     ReleaseUpdate, CURRENT_VERSION,
 };
 use crate::covers::CoverCache;
+use crate::gamepad::{GamepadEvent, GamepadPoller};
 use crate::tray::{TrayAction, TrayManager};
 
 const fn rgba(r: u8, g: u8, b: u8, a: u8) -> Color32 {
@@ -83,6 +85,7 @@ enum Scope {
     Favorites,
     Recent,
     Hidden,
+    Stats,
     MyPc,
     Storage,
     Collection(String),
@@ -224,6 +227,10 @@ struct GameVaultApp {
     settings_open: bool,
     settings_tab: SettingsTab,
     random_picker: Option<RandomPicker>,
+    gamepad: GamepadPoller,
+    focused_card: Option<usize>,
+    grid_cols: usize,
+    scroll_to_focused: bool,
     available_update: Option<ReleaseUpdate>,
     update_modal_open: bool,
     is_checking_update: bool,
@@ -307,6 +314,10 @@ impl GameVaultApp {
             settings_open: false,
             settings_tab: SettingsTab::General,
             random_picker: None,
+            gamepad: GamepadPoller::new(),
+            focused_card: None,
+            grid_cols: 5,
+            scroll_to_focused: false,
             available_update: None,
             update_modal_open: false,
             is_checking_update: false,
@@ -443,7 +454,7 @@ impl GameVaultApp {
 
             let scope_ok = match &self.scope {
                 Scope::Hidden => is_hidden,
-                Scope::All | Scope::MyPc | Scope::Storage => !is_hidden,
+                Scope::All | Scope::Stats | Scope::MyPc | Scope::Storage => !is_hidden,
                 Scope::Favorites => !is_hidden && g.is_favorite,
                 Scope::Recent => !is_hidden && g.last_launched_at.is_some(),
                 Scope::Collection(name) => {
@@ -940,6 +951,147 @@ impl GameVaultApp {
         }
     }
 
+    fn handle_gamepad_events(&mut self, ctx: &egui::Context) {
+        let events = self.gamepad.poll();
+        if self.gamepad.connected {
+            ctx.request_repaint_after(Duration::from_millis(50));
+        }
+        if events.is_empty() {
+            return;
+        }
+        let scopes = [
+            Scope::All,
+            Scope::Favorites,
+            Scope::Recent,
+            Scope::Stats,
+            Scope::MyPc,
+            Scope::Storage,
+        ];
+        for ev in events {
+            match ev {
+                GamepadEvent::Back => {
+                    if self.lightbox.is_some() {
+                        self.lightbox = None;
+                    } else if self.update_modal_open && !self.is_installing_update {
+                        self.update_modal_open = false;
+                    } else if self.search_modal.is_some() {
+                        self.search_modal = None;
+                    } else if self.settings_open {
+                        self.settings_open = false;
+                    } else if self.random_picker.is_some() {
+                        self.random_picker = None;
+                    } else if self.selected_game_id.is_some() {
+                        self.selected_game_id = None;
+                    }
+                }
+                GamepadEvent::PrevScope | GamepadEvent::NextScope => {
+                    if self.settings_open
+                        || self.search_modal.is_some()
+                        || self.update_modal_open
+                        || self.random_picker.is_some()
+                        || self.lightbox.is_some()
+                    {
+                        continue;
+                    }
+                    let cur_idx = scopes.iter().position(|s| *s == self.scope).unwrap_or(0);
+                    let next_idx = if ev == GamepadEvent::NextScope {
+                        (cur_idx + 1) % scopes.len()
+                    } else {
+                        (cur_idx + scopes.len() - 1) % scopes.len()
+                    };
+                    self.scope = scopes[next_idx].clone();
+                    self.selected_game_id = None;
+                    self.focused_card = None;
+                    self.view_dirty = true;
+                }
+                GamepadEvent::Up | GamepadEvent::Down | GamepadEvent::Left | GamepadEvent::Right => {
+                    if self.selected_game_id.is_some()
+                        || self.settings_open
+                        || self.search_modal.is_some()
+                        || self.update_modal_open
+                        || self.random_picker.is_some()
+                        || self.lightbox.is_some()
+                    {
+                        continue;
+                    }
+                    let len = self.filtered_indices.len();
+                    if len == 0 {
+                        continue;
+                    }
+                    let cols = self.grid_cols.max(1);
+                    let cur = self.focused_card.unwrap_or(0).min(len - 1);
+                    let next = match ev {
+                        GamepadEvent::Left => cur.saturating_sub(1),
+                        GamepadEvent::Right => (cur + 1).min(len - 1),
+                        GamepadEvent::Up => cur.saturating_sub(cols),
+                        GamepadEvent::Down => (cur + cols).min(len - 1),
+                        _ => cur,
+                    };
+                    self.focused_card = Some(next);
+                    self.scroll_to_focused = true;
+                }
+                GamepadEvent::Confirm => {
+                    if let Some(ref rp) = self.random_picker {
+                        if let Some(id) = rp.current_id.clone() {
+                            self.random_picker = None;
+                            self.launch_and_track(&id);
+                        }
+                    } else if let Some(ref gid) = self.selected_game_id.clone() {
+                        self.launch_and_track(gid);
+                    } else if !self.settings_open
+                        && self.search_modal.is_none()
+                        && !self.update_modal_open
+                        && !matches!(self.scope, Scope::Stats | Scope::MyPc | Scope::Storage)
+                        && !self.filtered_indices.is_empty()
+                    {
+                        let idx = self.focused_card.unwrap_or(0).min(self.filtered_indices.len() - 1);
+                        self.focused_card = Some(idx);
+                        let game_id = self.games[self.filtered_indices[idx]].id.clone();
+                        self.selected_game_id = Some(game_id);
+                        self.show_full_reqs = false;
+                    }
+                }
+                GamepadEvent::QuickAction => {
+                    if let Some(ref mut rp) = self.random_picker {
+                        rp.steps_left = 14;
+                        rp.next_tick = Instant::now();
+                    } else if let Some(ref gid) = self.selected_game_id.clone() {
+                        if let Some(g) = self.games.iter_mut().find(|x| &x.id == gid) {
+                            g.is_favorite = !g.is_favorite;
+                            self.view_dirty = true;
+                            self.save_library_async();
+                        }
+                    } else if let Some(pos) = self.focused_card {
+                        if let Some(&gi) = self.filtered_indices.get(pos) {
+                            let id = self.games[gi].id.clone();
+                            self.launch_and_track(&id);
+                        }
+                    }
+                }
+                GamepadEvent::Surprise => {
+                    if self.filtered_indices.len() > 1
+                        && !self.settings_open
+                        && self.search_modal.is_none()
+                        && !self.update_modal_open
+                    {
+                        let ids: Vec<String> = self
+                            .filtered_indices
+                            .iter()
+                            .map(|&i| self.games[i].id.clone())
+                            .collect();
+                        let first = ids.first().cloned();
+                        self.random_picker = Some(RandomPicker {
+                            current_id: first,
+                            candidate_ids: ids,
+                            steps_left: 14,
+                            next_tick: Instant::now(),
+                        });
+                    }
+                }
+            }
+        }
+    }
+
     fn drain_events(&mut self) {
         let mut dirty = false;
         while let Ok(ev) = self.rx.try_recv() {
@@ -1288,6 +1440,85 @@ fn apply_dark_glass_theme(ctx: &egui::Context) {
     ctx.set_style(style);
 }
 
+fn modal_window_frame() -> egui::Frame {
+    egui::Frame::new()
+        .fill(rgb(13, 17, 26))
+        .stroke(Stroke::new(1.0_f32, rgba(255, 255, 255, 32)))
+        .corner_radius(CornerRadius::same(14))
+        .inner_margin(Margin::same(20))
+}
+
+fn draw_modal_header(
+    ui: &mut egui::Ui,
+    title: &str,
+    badge: Option<(&str, Color32)>,
+    show_close: bool,
+) -> bool {
+    let mut closed = false;
+    ui.horizontal(|ui| {
+        ui.label(
+            RichText::new(title)
+                .size(19.5)
+                .strong()
+                .color(Color32::WHITE),
+        );
+        if let Some((b_txt, b_col)) = badge {
+            ui.add_space(4.0);
+            egui::Frame::new()
+                .fill(rgba(b_col.r(), b_col.g(), b_col.b(), 28))
+                .stroke(Stroke::new(1.0_f32, rgba(b_col.r(), b_col.g(), b_col.b(), 90)))
+                .corner_radius(CornerRadius::same(6))
+                .inner_margin(Margin::symmetric(7, 2))
+                .show(ui, |ui| {
+                    ui.label(RichText::new(b_txt).size(11.0).strong().color(b_col));
+                });
+        }
+        if show_close {
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let (xrect, xresp) =
+                    ui.allocate_exact_size(Vec2::new(28.0, 28.0), egui::Sense::click());
+                if xresp.hovered() {
+                    ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                    ui.painter().rect_filled(
+                        xrect,
+                        CornerRadius::same(7),
+                        rgba(255, 255, 255, 20),
+                    );
+                }
+                ui.painter().text(
+                    xrect.center(),
+                    egui::Align2::CENTER_CENTER,
+                    "x",
+                    FontId::proportional(15.0),
+                    if xresp.hovered() {
+                        Color32::WHITE
+                    } else {
+                        TEXT_MUTED
+                    },
+                );
+                if xresp.clicked() {
+                    closed = true;
+                }
+            });
+        }
+    });
+    closed
+}
+
+fn format_relative_age(ts_ms: u64) -> String {
+    let now = now_ms();
+    let secs = now.saturating_sub(ts_ms) / 1000;
+    if secs < 60 {
+        "Just now".to_string()
+    } else if secs < 3600 {
+        format!("{}m ago", secs / 60)
+    } else if secs < 86_400 {
+        format!("{}h ago", secs / 3600)
+    } else {
+        format!("{}d ago", secs / 86_400)
+    }
+}
+
 fn apply_accent_to_visuals(ctx: &egui::Context, accent: Color32) {
     let mut visuals = ctx.style().visuals.clone();
     visuals.selection.bg_fill = rgba(accent.r(), accent.g(), accent.b(), 48);
@@ -1536,6 +1767,7 @@ impl eframe::App for GameVaultApp {
 
         let accent = self.accent();
         self.drain_events();
+        self.handle_gamepad_events(ctx);
         self.cover_cache.poll_uploads(ctx);
 
         // Native playtime tracking poll every 15s (zero subprocesses)
@@ -1732,6 +1964,22 @@ impl eframe::App for GameVaultApp {
                                 self.update_modal_open = true;
                             }
                         }
+                        if self.gamepad.connected {
+                            egui::Frame::new()
+                                .fill(rgba(52, 211, 153, 22))
+                                .stroke(Stroke::new(1.0_f32, rgba(52, 211, 153, 85)))
+                                .corner_radius(CornerRadius::same(8))
+                                .inner_margin(Margin::symmetric(8, 4))
+                                .show(ui, |ui| {
+                                    ui.label(
+                                        RichText::new("PAD")
+                                            .size(10.5)
+                                            .strong()
+                                            .color(ACCENT_EMERALD),
+                                    )
+                                    .on_hover_text("Controller connected\nD-Pad/Stick: Move | A: Open/Play | X: Quick Play/Fav | B: Back | Y: Surprise Me | LB/RB: Switch View");
+                                });
+                        }
                     });
                 });
             });
@@ -1813,6 +2061,16 @@ impl eframe::App for GameVaultApp {
                                 .color(TEXT_MUTED),
                         );
                         ui.add_space(3.0);
+                        if sidebar_row(
+                            ui,
+                            self.scope == Scope::Stats,
+                            "Stats & Wrapped",
+                            None,
+                            ACCENT_AMBER,
+                        ) {
+                            self.scope = Scope::Stats;
+                            self.selected_game_id = None;
+                        }
                         if sidebar_row(
                             ui,
                             self.scope == Scope::MyPc,
@@ -2066,6 +2324,7 @@ impl eframe::App for GameVaultApp {
                     self.render_detail_view(ui, &sel_id);
                 } else {
                     match self.scope {
+                        Scope::Stats => self.render_stats(ui),
                         Scope::MyPc => self.render_my_pc(ui),
                         Scope::Storage => self.render_storage(ui),
                         _ => self.render_library_grid(ui, ctx),
@@ -2359,6 +2618,7 @@ impl GameVaultApp {
         let spacing = 16.0_f32;
         let avail_w = (ui.available_width() - 18.0).max(card_w);
         let cols = ((avail_w + spacing) / (card_w + spacing)).floor().max(1.0) as usize;
+        self.grid_cols = cols;
         let poster_h = (card_w * 1.5).round();
         let footer_h = 88.0_f32;
         let card_h = poster_h + footer_h;
@@ -2375,6 +2635,8 @@ impl GameVaultApp {
         let mut ctx_uninstall_game: Option<GameEntry> = None;
         let mut ctx_rematch_game: Option<GameEntry> = None;
         let mut ctx_toggle_col: Option<(String, String)> = None;
+        let focused_idx = self.focused_card;
+        let should_scroll_focus = self.scroll_to_focused;
 
         ScrollArea::vertical()
             .id_salt("library_grid")
@@ -2385,18 +2647,29 @@ impl GameVaultApp {
                     let end = (start + cols).min(self.filtered_indices.len());
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = spacing;
-                        for &game_idx in &self.filtered_indices[start..end] {
+                        for (col_off, &game_idx) in self.filtered_indices[start..end].iter().enumerate() {
+                            let grid_pos = start + col_off;
+                            let is_focused = self.gamepad.connected && focused_idx == Some(grid_pos);
                             let game = &self.games[game_idx];
                             let (rect, resp) =
                                 ui.allocate_exact_size(Vec2::new(card_w, card_h), egui::Sense::click());
+                            if is_focused && should_scroll_focus {
+                                resp.scroll_to_me(Some(egui::Align::Center));
+                            }
                             if resp.hovered() {
                                 ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
                             }
 
                             let poster_rect =
                                 Rect::from_min_size(rect.min, Vec2::new(card_w, poster_h));
-                            let bg = if resp.hovered() { BG_CARD_HOVER } else { BG_CARD };
-                            let border = if resp.hovered() {
+                            let bg = if resp.hovered() || is_focused {
+                                BG_CARD_HOVER
+                            } else {
+                                BG_CARD
+                            };
+                            let border = if is_focused {
+                                Stroke::new(2.2_f32, accent)
+                            } else if resp.hovered() {
                                 Stroke::new(1.5_f32, rgba(accent.r(), accent.g(), accent.b(), 135))
                             } else {
                                 Stroke::new(1.0_f32, BORDER_SUBTLE)
@@ -2782,6 +3055,9 @@ impl GameVaultApp {
                 }
             });
 
+        if should_scroll_focus {
+            self.scroll_to_focused = false;
+        }
         if let Some(id) = launch_id {
             self.launch_and_track(&id);
         } else if let Some(g) = folder_game {
@@ -3622,6 +3898,393 @@ impl GameVaultApp {
         }
     }
 
+    fn render_stats(&mut self, ui: &mut egui::Ui) {
+        let accent = self.accent();
+        let show_tools = self.settings.show_tools;
+
+        let mut total_games = 0usize;
+        let mut favs = 0usize;
+        let mut hidden_cnt = 0usize;
+        let mut total_minutes = 0u64;
+        let mut total_sessions = 0usize;
+        let mut total_bytes = 0u64;
+        let mut unindexed_cnt = 0usize;
+        let mut rating_sum = 0u64;
+        let mut rating_cnt = 0u64;
+        let mut top90_cnt = 0usize;
+
+        let mut launcher_counts: HashMap<LauncherId, usize> = HashMap::new();
+        let mut collection_counts: HashMap<String, usize> = HashMap::new();
+        let mut most_played: Vec<(String, String, u64, LauncherId)> = Vec::new();
+        let mut top_rated: Vec<(String, String, u32, String)> = Vec::new();
+        let mut recent_sessions: Vec<(String, String, u64, u64)> = Vec::new();
+
+        for g in &self.games {
+            if !show_tools && g.is_tool.unwrap_or(false) {
+                continue;
+            }
+            if g.hidden.unwrap_or(false) {
+                hidden_cnt += 1;
+                continue;
+            }
+            total_games += 1;
+            if g.is_favorite {
+                favs += 1;
+            }
+            *launcher_counts.entry(g.launcher).or_insert(0) += 1;
+            if let Some(ref cols) = g.collections {
+                for c in cols {
+                    *collection_counts.entry(c.clone()).or_insert(0) += 1;
+                }
+            }
+            if let Some(sz) = g.size_bytes {
+                total_bytes += sz;
+            } else {
+                unindexed_cnt += 1;
+            }
+            if let Some(mins) = g.playtime_minutes {
+                if mins > 0 {
+                    total_minutes += mins;
+                    most_played.push((g.id.clone(), g.title.clone(), mins, g.launcher));
+                }
+            }
+            if let Some(ref ss) = g.sessions {
+                total_sessions += ss.len();
+                for s in ss {
+                    recent_sessions.push((
+                        g.id.clone(),
+                        g.title.clone(),
+                        s.duration_minutes,
+                        s.ended_at,
+                    ));
+                }
+            }
+            if let Some(r) = g.metadata.as_ref().and_then(|m| m.rating.as_ref()) {
+                if let Some(pct) = r.percent_positive {
+                    rating_sum += pct as u64;
+                    rating_cnt += 1;
+                    if pct >= 90 {
+                        top90_cnt += 1;
+                    }
+                    top_rated.push((
+                        g.id.clone(),
+                        g.title.clone(),
+                        pct,
+                        r.score_desc.clone().unwrap_or_default(),
+                    ));
+                }
+            }
+        }
+
+        most_played.sort_by(|a, b| b.2.cmp(&a.2));
+        most_played.truncate(6);
+        top_rated.sort_by(|a, b| b.2.cmp(&a.2).then_with(|| a.1.to_lowercase().cmp(&b.1.to_lowercase())));
+        top_rated.truncate(6);
+        recent_sessions.sort_by(|a, b| b.3.cmp(&a.3));
+        recent_sessions.truncate(10);
+
+        let avg_rating = (rating_cnt > 0).then(|| (rating_sum as f64 / rating_cnt as f64).round() as u32);
+        let mut sorted_launchers: Vec<(LauncherId, usize)> = launcher_counts.into_iter().collect();
+        sorted_launchers.sort_by(|a, b| b.1.cmp(&a.1));
+        let max_launcher = sorted_launchers.first().map(|x| x.1).unwrap_or(1).max(1);
+        let collections_list = self.settings.collections.clone();
+
+        let mut jump_scope: Option<Scope> = None;
+        let mut open_detail: Option<String> = None;
+        let mut launch_id: Option<String> = None;
+
+        ScrollArea::vertical()
+            .id_salt("stats_scroll")
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                let full_w = (ui.available_width() - 18.0).max(400.0);
+                let gap = 12.0_f32;
+
+                ui.horizontal(|ui| {
+                    ui.vertical(|ui| {
+                        ui.spacing_mut().item_spacing.y = 1.0;
+                        ui.label(
+                            RichText::new("Stats & Wrapped")
+                                .size(25.0)
+                                .strong()
+                                .color(Color32::WHITE),
+                        );
+                        ui.label(
+                            RichText::new("Your local library snapshot, playtime history & top-rated gems")
+                                .size(13.0)
+                                .color(TEXT_MUTED),
+                        );
+                    });
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui.button("Storage & Cleanup >").clicked() {
+                            jump_scope = Some(Scope::Storage);
+                        }
+                    });
+                });
+                ui.add_space(14.0);
+
+                // Row 1: 4 Equal-Width KPI Cards
+                let kpi_w = ((full_w - gap * 3.0) / 4.0).max(140.0);
+                let kpi_h = 102.0_f32;
+                let playtime_str = if total_minutes >= 60 {
+                    format!("{:.1} hrs", total_minutes as f64 / 60.0)
+                } else {
+                    format!("{total_minutes} min")
+                };
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = gap;
+                    glass_card_sized(ui, kpi_w, kpi_h, |ui| {
+                        ui.label(RichText::new("TOTAL LIBRARY").size(10.5).strong().color(TEXT_MUTED));
+                        ui.add_space(6.0);
+                        ui.label(RichText::new(format!("{total_games}")).size(28.0).strong().color(Color32::WHITE));
+                        ui.label(RichText::new(format!("{favs} favorites  |  {hidden_cnt} hidden")).size(11.5).color(TEXT_MUTED));
+                    });
+                    glass_card_sized(ui, kpi_w, kpi_h, |ui| {
+                        ui.label(RichText::new("TOTAL PLAYTIME").size(10.5).strong().color(TEXT_MUTED));
+                        ui.add_space(6.0);
+                        ui.label(RichText::new(playtime_str).size(28.0).strong().color(accent));
+                        ui.label(RichText::new(format!("{total_sessions} sessions tracked")).size(11.5).color(TEXT_MUTED));
+                    });
+                    glass_card_sized(ui, kpi_w, kpi_h, |ui| {
+                        ui.label(RichText::new("STORAGE INDEXED").size(10.5).strong().color(TEXT_MUTED));
+                        ui.add_space(6.0);
+                        ui.label(RichText::new(format_bytes(total_bytes)).size(28.0).strong().color(ACCENT_VIOLET));
+                        ui.label(
+                            RichText::new(if unindexed_cnt > 0 {
+                                format!("{unindexed_cnt} games not scanned yet")
+                            } else {
+                                "All games indexed".to_string()
+                            })
+                            .size(11.5)
+                            .color(TEXT_MUTED),
+                        );
+                    });
+                    glass_card_sized(ui, kpi_w, kpi_h, |ui| {
+                        ui.label(RichText::new("AVG RATING").size(10.5).strong().color(TEXT_MUTED));
+                        ui.add_space(6.0);
+                        let avg_col = avg_rating.map(rating_color).unwrap_or(TEXT_MUTED);
+                        ui.label(
+                            RichText::new(avg_rating.map(|p| format!("{p}%")).unwrap_or_else(|| "-".to_string()))
+                                .size(28.0)
+                                .strong()
+                                .color(avg_col),
+                        );
+                        ui.label(RichText::new(format!("{top90_cnt} games rated 90%+")).size(11.5).color(TEXT_MUTED));
+                    });
+                });
+
+                ui.add_space(12.0);
+
+                // Row 2: Library by Launcher + Collections & Backlog
+                let half_w = ((full_w - gap) * 0.5).max(240.0);
+                let row2_h = 215.0_f32;
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = gap;
+                    glass_card_sized(ui, half_w, row2_h, |ui| {
+                        ui.label(RichText::new("LIBRARY BY LAUNCHER").size(11.0).strong().color(TEXT_MUTED));
+                        ui.add_space(8.0);
+                        for (l, cnt) in &sorted_launchers {
+                            let lc = rgb_arr(l.color_rgb());
+                            let frac = (*cnt as f32 / max_launcher as f32).max(0.04);
+                            let (rrect, rresp) = ui.allocate_exact_size(
+                                Vec2::new(ui.available_width(), 24.0),
+                                egui::Sense::click(),
+                            );
+                            if rresp.hovered() {
+                                ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                                ui.painter().rect_filled(rrect, CornerRadius::same(6), rgba(255, 255, 255, 10));
+                            }
+                            ui.painter().circle_filled(egui::pos2(rrect.left() + 8.0, rrect.center().y), 3.5, lc);
+                            ui.painter().text(
+                                egui::pos2(rrect.left() + 20.0, rrect.center().y),
+                                egui::Align2::LEFT_CENTER,
+                                l.short_label(),
+                                FontId::proportional(12.5),
+                                TEXT_PRIMARY,
+                            );
+                            let bar_left = rrect.left() + 106.0;
+                            let bar_w = (rrect.width() - 148.0).max(40.0);
+                            let track = Rect::from_min_size(egui::pos2(bar_left, rrect.center().y - 4.0), Vec2::new(bar_w, 8.0));
+                            ui.painter().rect_filled(track, CornerRadius::same(4), rgba(255, 255, 255, 14));
+                            let fill = Rect::from_min_size(track.min, Vec2::new(bar_w * frac, 8.0));
+                            ui.painter().rect_filled(fill, CornerRadius::same(4), lc);
+                            ui.painter().text(
+                                egui::pos2(rrect.right() - 6.0, rrect.center().y),
+                                egui::Align2::RIGHT_CENTER,
+                                cnt.to_string(),
+                                FontId::proportional(12.0),
+                                TEXT_SECONDARY,
+                            );
+                            if rresp.clicked() {
+                                jump_scope = Some(Scope::Launcher(*l));
+                            }
+                            ui.add_space(4.0);
+                        }
+                    });
+
+                    glass_card_sized(ui, half_w, row2_h, |ui| {
+                        ui.label(RichText::new("COLLECTIONS & BACKLOG").size(11.0).strong().color(TEXT_MUTED));
+                        ui.add_space(8.0);
+                        if collections_list.is_empty() {
+                            ui.label(RichText::new("Create collections in the sidebar to track your backlog.").size(12.5).color(TEXT_MUTED));
+                        } else {
+                            let denom = total_games.max(1) as f32;
+                            for col in &collections_list {
+                                let cnt = collection_counts.get(col).copied().unwrap_or(0);
+                                let frac = (cnt as f32 / denom).clamp(0.0, 1.0);
+                                let pct = (frac * 100.0).round() as u32;
+                                let (rrect, rresp) = ui.allocate_exact_size(
+                                    Vec2::new(ui.available_width(), 34.0),
+                                    egui::Sense::click(),
+                                );
+                                if rresp.hovered() {
+                                    ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                                    ui.painter().rect_filled(rrect, CornerRadius::same(6), rgba(255, 255, 255, 10));
+                                }
+                                ui.painter().text(
+                                    egui::pos2(rrect.left() + 6.0, rrect.top() + 9.0),
+                                    egui::Align2::LEFT_CENTER,
+                                    col,
+                                    FontId::proportional(13.0),
+                                    TEXT_PRIMARY,
+                                );
+                                ui.painter().text(
+                                    egui::pos2(rrect.right() - 6.0, rrect.top() + 9.0),
+                                    egui::Align2::RIGHT_CENTER,
+                                    format!("{cnt} games ({pct}%)"),
+                                    FontId::proportional(11.5),
+                                    TEXT_MUTED,
+                                );
+                                let track = Rect::from_min_size(
+                                    egui::pos2(rrect.left() + 6.0, rrect.top() + 22.0),
+                                    Vec2::new((rrect.width() - 12.0).max(40.0), 7.0),
+                                );
+                                ui.painter().rect_filled(track, CornerRadius::same(4), rgba(255, 255, 255, 14));
+                                if cnt > 0 {
+                                    let fill = Rect::from_min_size(track.min, Vec2::new((track.width() * frac).max(8.0), 7.0));
+                                    ui.painter().rect_filled(fill, CornerRadius::same(4), accent);
+                                }
+                                if rresp.clicked() {
+                                    jump_scope = Some(Scope::Collection(col.clone()));
+                                }
+                                ui.add_space(6.0);
+                            }
+                        }
+                    });
+                });
+
+                ui.add_space(12.0);
+
+                // Row 3: Most Played + Highest Rated Gems
+                let row3_h = 225.0_f32;
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = gap;
+                    glass_card_sized(ui, half_w, row3_h, |ui| {
+                        ui.label(RichText::new("MOST PLAYED").size(11.0).strong().color(TEXT_MUTED));
+                        ui.add_space(8.0);
+                        if most_played.is_empty() {
+                            ui.label(RichText::new("No playtime logged yet. Launch a game from GameVault to start tracking automatically.").size(12.5).color(TEXT_MUTED));
+                        } else {
+                            for (gid, title, mins, _launcher) in &most_played {
+                                let hrs = if *mins >= 60 {
+                                    format!("{:.1}h", *mins as f64 / 60.0)
+                                } else {
+                                    format!("{mins}m")
+                                };
+                                ui.horizontal(|ui| {
+                                    if ui.link(RichText::new(title).size(13.0).color(TEXT_PRIMARY)).clicked() {
+                                        open_detail = Some(gid.clone());
+                                    }
+                                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                        if ui.small_button("Play").clicked() {
+                                            launch_id = Some(gid.clone());
+                                        }
+                                        ui.label(RichText::new(hrs).size(12.5).strong().color(accent));
+                                    });
+                                });
+                                ui.add_space(3.0);
+                            }
+                        }
+                    });
+
+                    glass_card_sized(ui, half_w, row3_h, |ui| {
+                        ui.label(RichText::new("HIGHEST RATED GEMS").size(11.0).strong().color(TEXT_MUTED));
+                        ui.add_space(8.0);
+                        if top_rated.is_empty() {
+                            ui.label(RichText::new("Sync your library to pull community ratings.").size(12.5).color(TEXT_MUTED));
+                        } else {
+                            for (gid, title, pct, _desc) in &top_rated {
+                                let rc = rating_color(*pct);
+                                ui.horizontal(|ui| {
+                                    egui::Frame::new()
+                                        .fill(rgba(rc.r(), rc.g(), rc.b(), 28))
+                                        .stroke(Stroke::new(1.0_f32, rgba(rc.r(), rc.g(), rc.b(), 90)))
+                                        .corner_radius(CornerRadius::same(6))
+                                        .inner_margin(Margin::symmetric(6, 1))
+                                        .show(ui, |ui| {
+                                            ui.label(RichText::new(format!("{pct}%")).size(11.0).strong().color(rc));
+                                        });
+                                    let disp = truncate_to_width(
+                                        ui.painter(),
+                                        title,
+                                        FontId::proportional(13.0),
+                                        (ui.available_width() - 12.0).max(80.0),
+                                    );
+                                    if ui.link(RichText::new(disp).size(13.0).color(TEXT_PRIMARY)).clicked() {
+                                        open_detail = Some(gid.clone());
+                                    }
+                                });
+                                ui.add_space(4.0);
+                            }
+                        }
+                    });
+                });
+
+                ui.add_space(12.0);
+
+                // Row 4: Recent Play Sessions Timeline
+                glass_card_sized(ui, full_w, 0.0, |ui| {
+                    ui.label(RichText::new("RECENT PLAY SESSIONS").size(11.0).strong().color(TEXT_MUTED));
+                    ui.add_space(8.0);
+                    if recent_sessions.is_empty() {
+                        ui.label(RichText::new("Your recent play sessions will appear here after you play games through GameVault.").size(12.5).color(TEXT_MUTED));
+                    } else {
+                        for (gid, title, mins, ended_at) in &recent_sessions {
+                            let dur = if *mins >= 60 {
+                                format!("{:.1} hrs", *mins as f64 / 60.0)
+                            } else {
+                                format!("{mins} min")
+                            };
+                            ui.horizontal(|ui| {
+                                if ui.link(RichText::new(title).size(13.0).strong().color(Color32::WHITE)).clicked() {
+                                    open_detail = Some(gid.clone());
+                                }
+                                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                    ui.label(RichText::new(format_relative_age(*ended_at)).size(12.0).color(TEXT_MUTED));
+                                    ui.label(RichText::new("|").color(rgba(255, 255, 255, 30)));
+                                    ui.label(RichText::new(dur).size(12.5).color(accent));
+                                });
+                            });
+                            ui.add_space(4.0);
+                        }
+                    }
+                });
+            });
+
+        if let Some(s) = jump_scope {
+            self.scope = s;
+            self.selected_game_id = None;
+            self.view_dirty = true;
+        }
+        if let Some(id) = open_detail {
+            self.selected_game_id = Some(id);
+            self.show_full_reqs = false;
+        }
+        if let Some(id) = launch_id {
+            self.launch_and_track(&id);
+        }
+    }
+
     fn render_my_pc(&mut self, ui: &mut egui::Ui) {
         ScrollArea::vertical()
             .id_salt("mypc_scroll")
@@ -3992,57 +4655,124 @@ impl GameVaultApp {
         let mut trigger_search = false;
         let mut apply_item: Option<CatalogSearchResult> = None;
         let mut save_local = false;
+        let accent = self.accent();
         if draw_modal_backdrop(ctx, "search_backdrop") {
             keep_open = false;
         }
 
-        egui::Window::new(if modal.is_rematch {
+        let title = if modal.is_rematch {
             "Match / Edit Game"
         } else {
             "Add Game / Search Catalog"
-        })
-        .collapsible(false)
-        .resizable(false)
-        .fixed_size(Vec2::new(620.0, 480.0))
-        .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
-        .show(ctx, |ui| {
-            ui.horizontal(|ui| {
-                if ui
-                    .selectable_label(modal.tab_catalog, "Search Online Catalog")
-                    .clicked()
-                {
-                    modal.tab_catalog = true;
+        };
+
+        egui::Window::new("search_modal")
+            .title_bar(false)
+            .collapsible(false)
+            .resizable(false)
+            .fixed_size(Vec2::new(640.0, 500.0))
+            .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
+            .frame(modal_window_frame())
+            .show(ctx, |ui| {
+                let inner_w = ui.available_width();
+                if draw_modal_header(ui, title, None, true) {
+                    keep_open = false;
                 }
-                if ui
-                    .selectable_label(
-                        !modal.tab_catalog,
-                        if modal.is_rematch {
-                            "Edit Title / .exe / Cover"
-                        } else {
-                            "Add Local .exe"
-                        },
-                    )
-                    .clicked()
-                {
-                    modal.tab_catalog = false;
-                }
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui.button("Close").clicked() {
-                        keep_open = false;
-                    }
-                });
-            });
-            ui.separator();
+                ui.add_space(10.0);
+
+                // Segmented Dark Glass tab bar
+                egui::Frame::new()
+                    .fill(rgba(255, 255, 255, 8))
+                    .stroke(Stroke::new(1.0_f32, BORDER_SUBTLE))
+                    .corner_radius(CornerRadius::same(10))
+                    .inner_margin(Margin::same(4))
+                    .show(ui, |ui| {
+                        let tab_w = ((inner_w - 8.0) - 4.0) * 0.5;
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 4.0;
+                            for (is_cat, lbl) in [
+                                (true, "Search Online Catalog"),
+                                (
+                                    false,
+                                    if modal.is_rematch {
+                                        "Edit Title / .exe / Cover"
+                                    } else {
+                                        "Add Local .exe"
+                                    },
+                                ),
+                            ] {
+                                let active = modal.tab_catalog == is_cat;
+                                let (trect, tresp) = ui.allocate_exact_size(
+                                    Vec2::new(tab_w.max(100.0), 30.0),
+                                    egui::Sense::click(),
+                                );
+                                if tresp.hovered() {
+                                    ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                                }
+                                ui.painter().rect_filled(
+                                    trect,
+                                    CornerRadius::same(7),
+                                    if active {
+                                        rgba(accent.r(), accent.g(), accent.b(), 34)
+                                    } else if tresp.hovered() {
+                                        rgba(255, 255, 255, 14)
+                                    } else {
+                                        Color32::TRANSPARENT
+                                    },
+                                );
+                                if active {
+                                    ui.painter().rect_stroke(
+                                        trect,
+                                        CornerRadius::same(7),
+                                        Stroke::new(
+                                            1.0_f32,
+                                            rgba(accent.r(), accent.g(), accent.b(), 95),
+                                        ),
+                                        StrokeKind::Inside,
+                                    );
+                                }
+                                ui.painter().text(
+                                    trect.center(),
+                                    egui::Align2::CENTER_CENTER,
+                                    lbl,
+                                    FontId::proportional(13.0),
+                                    if active { accent } else { TEXT_SECONDARY },
+                                );
+                                if tresp.clicked() {
+                                    modal.tab_catalog = is_cat;
+                                }
+                            }
+                        });
+                    });
+                ui.add_space(12.0);
 
             if modal.tab_catalog {
                 ui.horizontal(|ui| {
-                    let resp = ui.add(
-                        egui::TextEdit::singleline(&mut modal.query)
-                            .hint_text("Search Steam, Nintendo, IGDB & GOG...")
-                            .desired_width(470.0),
-                    );
-                    if (resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)))
-                        || ui.button("Search").clicked()
+                    egui::Frame::new()
+                        .fill(rgba(255, 255, 255, 10))
+                        .stroke(Stroke::new(1.0_f32, BORDER_SUBTLE))
+                        .corner_radius(CornerRadius::same(8))
+                        .inner_margin(Margin::symmetric(10, 6))
+                        .show(ui, |ui| {
+                            let resp = ui.add(
+                                egui::TextEdit::singleline(&mut modal.query)
+                                    .frame(false)
+                                    .hint_text("Search Steam, Nintendo, IGDB & GOG...")
+                                    .desired_width((inner_w - 118.0).max(200.0)),
+                            );
+                            if resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                                trigger_search = true;
+                            }
+                        });
+                    if ui
+                        .add(
+                            egui::Button::new(RichText::new("Search").size(13.0).strong().color(BG_DARK))
+                                .fill(accent)
+                                .stroke(Stroke::NONE)
+                                .corner_radius(CornerRadius::same(8))
+                                .min_size(Vec2::new(76.0, 30.0)),
+                        )
+                        .clicked()
                     {
                         trigger_search = true;
                     }
@@ -4050,15 +4780,16 @@ impl GameVaultApp {
                 ui.add_space(8.0);
                 if modal.searching {
                     ui.label(
-                        RichText::new("Searching Steam, Nintendo, IGDB & GOG...").color(ACCENT_SKY),
+                        RichText::new("Searching Steam, Nintendo, IGDB & GOG...").color(accent),
                     );
                 }
                 ScrollArea::vertical()
                     .id_salt("catalog_scroll")
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
+                        let cw = (ui.available_width() - 4.0).max(260.0);
                         for item in &modal.results {
-                            glass_card(ui, |ui| {
+                            glass_card_sized(ui, cw, 0.0, |ui| {
                                 ui.horizontal(|ui| {
                                     ui.vertical(|ui| {
                                         ui.label(
@@ -4079,7 +4810,7 @@ impl GameVaultApp {
                                                 item.release_year.as_deref().unwrap_or("")
                                             ))
                                             .size(10.5)
-                                            .color(ACCENT_SKY),
+                                            .color(accent),
                                         );
                                     });
                                     ui.with_layout(
@@ -5200,15 +5931,23 @@ impl GameVaultApp {
         }
 
         let url = shots[idx].clone();
+        let accent = self.accent();
         if draw_modal_backdrop(ctx, "lightbox_backdrop") {
             keep = false;
         }
-        egui::Window::new(format!("Screenshot ({} / {})", idx + 1, shots.len()))
+        let badge_txt = format!("{} / {}", idx + 1, shots.len());
+        egui::Window::new("lightbox_modal")
+            .title_bar(false)
             .collapsible(false)
             .resizable(false)
-            .fixed_size(Vec2::new(980.0, 600.0))
+            .fixed_size(Vec2::new(980.0, 628.0))
             .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
+            .frame(modal_window_frame())
             .show(ctx, |ui| {
+                if draw_modal_header(ui, "Screenshot", Some((&badge_txt, accent)), true) {
+                    keep = false;
+                }
+                ui.add_space(10.0);
                 ui.vertical_centered(|ui| {
                     let (rect, _) =
                         ui.allocate_exact_size(Vec2::new(940.0, 528.0), egui::Sense::hover());
@@ -5232,7 +5971,7 @@ impl GameVaultApp {
                             TEXT_MUTED,
                         );
                     }
-                    ui.add_space(8.0);
+                    ui.add_space(10.0);
                     ui.horizontal(|ui| {
                         if shots.len() > 1 && ui.button("< Prev").clicked() {
                             idx = if idx == 0 { shots.len() - 1 } else { idx - 1 };
@@ -5244,9 +5983,11 @@ impl GameVaultApp {
                             idx = (idx + 1) % shots.len();
                         }
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if ui.button("Close (Esc)").clicked() {
-                                keep = false;
-                            }
+                            ui.label(
+                                RichText::new("Arrow keys to browse  |  Esc to close")
+                                    .size(11.5)
+                                    .color(TEXT_MUTED),
+                            );
                         });
                     });
                 });
@@ -5274,12 +6015,24 @@ impl GameVaultApp {
             keep_open = false;
         }
 
-        egui::Window::new(format!("Update Available — v{}", upd.version))
+        let badge_ver = format!("v{}", upd.version);
+        egui::Window::new("update_modal")
+            .title_bar(false)
             .collapsible(false)
             .resizable(false)
-            .fixed_size(Vec2::new(540.0, 420.0))
+            .fixed_size(Vec2::new(560.0, 440.0))
             .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
+            .frame(modal_window_frame())
             .show(ctx, |ui| {
+                if draw_modal_header(
+                    ui,
+                    "Update Available",
+                    Some((&badge_ver, ACCENT_EMERALD)),
+                    !installing,
+                ) {
+                    keep_open = false;
+                }
+                ui.add_space(6.0);
                 ui.horizontal(|ui| {
                     ui.label(
                         RichText::new(format!("Current: v{CURRENT_VERSION}"))
@@ -5300,17 +6053,11 @@ impl GameVaultApp {
                                 .color(TEXT_MUTED),
                         );
                     }
+                    if upd.sha256.is_some() {
+                        ui.label(RichText::new("|  SHA-256 verified").size(11.5).color(ACCENT_SKY));
+                    }
                 });
-                if upd.sha256.is_some() {
-                    ui.label(
-                        RichText::new("SHA-256 checksum verification enabled")
-                            .size(11.5)
-                            .color(ACCENT_SKY),
-                    );
-                }
-                ui.add_space(6.0);
-                ui.separator();
-                ui.add_space(6.0);
+                ui.add_space(10.0);
 
                 ui.label(
                     RichText::new("RELEASE NOTES")
@@ -5318,17 +6065,25 @@ impl GameVaultApp {
                         .strong()
                         .color(TEXT_MUTED),
                 );
-                ScrollArea::vertical()
-                    .id_salt("update_notes_scroll")
-                    .max_height(240.0)
-                    .auto_shrink([false, false])
+                ui.add_space(4.0);
+                egui::Frame::new()
+                    .fill(rgba(0, 0, 0, 75))
+                    .stroke(Stroke::new(1.0_f32, BORDER_SUBTLE))
+                    .corner_radius(CornerRadius::same(10))
+                    .inner_margin(Margin::same(12))
                     .show(ui, |ui| {
-                        let body = if upd.notes.trim().is_empty() {
-                            "No release notes provided."
-                        } else {
-                            upd.notes.trim()
-                        };
-                        ui.label(RichText::new(body).size(12.5).color(TEXT_SECONDARY));
+                        ScrollArea::vertical()
+                            .id_salt("update_notes_scroll")
+                            .max_height(245.0)
+                            .auto_shrink([false, false])
+                            .show(ui, |ui| {
+                                let body = if upd.notes.trim().is_empty() {
+                                    "No release notes provided."
+                                } else {
+                                    upd.notes.trim()
+                                };
+                                ui.label(RichText::new(body).size(12.5).color(TEXT_SECONDARY));
+                            });
                     });
 
                 ui.add_space(10.0);
@@ -5419,21 +6174,28 @@ impl GameVaultApp {
         let mut respin = false;
         let mut play_game = None;
         let mut view_game = None;
+        let accent = self.accent();
         if draw_modal_backdrop(ctx, "random_backdrop") {
             keep = false;
         }
 
-        egui::Window::new("Surprise Me!")
+        egui::Window::new("random_modal")
+            .title_bar(false)
             .collapsible(false)
             .resizable(false)
-            .fixed_size(Vec2::new(340.0, 420.0))
+            .fixed_size(Vec2::new(360.0, 460.0))
             .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
+            .frame(modal_window_frame())
             .show(ctx, |ui| {
+                if draw_modal_header(ui, "Surprise Me!", None, true) {
+                    keep = false;
+                }
+                ui.add_space(8.0);
                 ui.vertical_centered(|ui| {
                     if let Some(ref cid) = rp.current_id {
                         if let Some(g) = self.games.iter().find(|x| &x.id == cid) {
                             let (rect, _) = ui
-                                .allocate_exact_size(Vec2::new(180.0, 270.0), egui::Sense::hover());
+                                .allocate_exact_size(Vec2::new(186.0, 279.0), egui::Sense::hover());
                             ui.painter()
                                 .rect_filled(rect, CornerRadius::same(12), BG_CARD);
                             if let Some(tex_id) =
@@ -5448,22 +6210,22 @@ impl GameVaultApp {
                             ui.painter().rect_stroke(
                                 rect,
                                 CornerRadius::same(12),
-                                Stroke::new(1.0_f32, BORDER_SUBTLE),
+                                Stroke::new(1.5_f32, rgba(accent.r(), accent.g(), accent.b(), 140)),
                                 StrokeKind::Inside,
                             );
-                            ui.add_space(10.0);
+                            ui.add_space(12.0);
                             ui.label(
                                 RichText::new(&g.title)
-                                    .size(17.0)
+                                    .size(17.5)
                                     .strong()
                                     .color(Color32::WHITE),
                             );
                             ui.label(
                                 RichText::new(g.launcher.label())
-                                    .size(11.5)
+                                    .size(12.0)
                                     .color(TEXT_MUTED),
                             );
-                            ui.add_space(12.0);
+                            ui.add_space(14.0);
                             ui.horizontal(|ui| {
                                 if ui.button("Spin Again").clicked() {
                                     respin = true;
@@ -5476,8 +6238,9 @@ impl GameVaultApp {
                                         egui::Button::new(
                                             RichText::new("Play").strong().color(BG_DARK),
                                         )
-                                        .fill(ACCENT_SKY)
-                                        .stroke(Stroke::NONE),
+                                        .fill(accent)
+                                        .stroke(Stroke::NONE)
+                                        .corner_radius(CornerRadius::same(8)),
                                     )
                                     .clicked()
                                 {
@@ -5485,10 +6248,6 @@ impl GameVaultApp {
                                 }
                             });
                         }
-                    }
-                    ui.add_space(6.0);
-                    if ui.small_button("Close").clicked() {
-                        keep = false;
                     }
                 });
             });
