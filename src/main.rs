@@ -2871,11 +2871,13 @@ impl GameVaultApp {
                                 }
                             }
                             if let Some(ref rd) = m.release_date {
-                                ui.label(
-                                    RichText::new(format!("Released {rd}"))
-                                        .size(13.0)
-                                        .color(TEXT_MUTED),
-                                );
+                                if !rd.trim().is_empty() {
+                                    ui.label(
+                                        RichText::new(format!("Released {rd}"))
+                                            .size(13.0)
+                                            .color(TEXT_MUTED),
+                                    );
+                                }
                             }
                         }
 
@@ -2963,12 +2965,8 @@ impl GameVaultApp {
                         let igdb_url = format!("https://www.igdb.com/search?type=1&q={q_enc}");
                         let hltb_url = format!("https://howlongtobeat.com/?q={q_enc}");
                         ui.horizontal_wrapped(|ui| {
-                            ui.label(
-                                RichText::new("LINKS")
-                                    .size(10.5)
-                                    .strong()
-                                    .color(TEXT_MUTED),
-                            );
+                            ui.spacing_mut().item_spacing = Vec2::new(8.0, 6.0);
+                            inline_section_label(ui, "LINKS", 10.5, 24.0);
                             for (lbl, url) in [
                                 ("Steam Store", steam_url),
                                 ("PCGamingWiki", pcgw_url),
@@ -2985,7 +2983,8 @@ impl GameVaultApp {
                                             1.0_f32,
                                             rgba(accent.r(), accent.g(), accent.b(), 60),
                                         ))
-                                        .corner_radius(CornerRadius::same(10)),
+                                        .corner_radius(CornerRadius::same(10))
+                                        .min_size(Vec2::new(0.0, 24.0)),
                                     )
                                     .clicked()
                                 {
@@ -3019,16 +3018,11 @@ impl GameVaultApp {
 
                 ui.add_space(16.0);
 
-                // Collections row (flush full width & compact height)
+                // Collections row (flush full width, compact & dead-center vertically)
                 glass_card_sized(ui, full_w, 0.0, |ui| {
                     ui.horizontal_wrapped(|ui| {
                         ui.spacing_mut().item_spacing = Vec2::new(8.0, 6.0);
-                        ui.label(
-                            RichText::new("COLLECTIONS")
-                                .size(11.5)
-                                .strong()
-                                .color(TEXT_MUTED),
-                        );
+                        inline_section_label(ui, "COLLECTIONS", 11.5, 28.0);
                         for c in &self.settings.collections {
                             let has = game
                                 .collections
@@ -3053,7 +3047,8 @@ impl GameVaultApp {
                                     BORDER_SUBTLE
                                 },
                             ))
-                            .corner_radius(CornerRadius::same(12));
+                            .corner_radius(CornerRadius::same(12))
+                            .min_size(Vec2::new(0.0, 28.0));
                             if ui.add(btn).clicked() {
                                 toggle_col = Some(c.clone());
                             }
@@ -4926,6 +4921,22 @@ fn sidebar_row_sized(
     );
 
     resp.clicked()
+}
+
+fn inline_section_label(ui: &mut egui::Ui, text: &str, font_size: f32, row_h: f32) {
+    let font = FontId::proportional(font_size);
+    let galley = ui
+        .painter()
+        .layout_no_wrap(text.to_string(), font.clone(), TEXT_MUTED);
+    let (rect, _) =
+        ui.allocate_exact_size(Vec2::new(galley.size().x + 4.0, row_h), egui::Sense::hover());
+    ui.painter().text(
+        egui::pos2(rect.left(), rect.center().y),
+        egui::Align2::LEFT_CENTER,
+        text,
+        font,
+        TEXT_MUTED,
+    );
 }
 
 fn glass_card(ui: &mut egui::Ui, add_contents: impl FnOnce(&mut egui::Ui)) {

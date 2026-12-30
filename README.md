@@ -17,7 +17,7 @@ A fast, lightweight, **pure native Rust** desktop game library & launcher for Wi
 
 ## Download
 
-Grab the latest standalone portable Windows executable from the [Releases page](https://github.com/psijico/GameVault/releases/latest) (`GameVault-v1.1.0-Windows-x64.exe`). No installer or extra runtime required.
+Grab the latest standalone portable Windows executable from the [Releases page](https://github.com/psijico/GameVault/releases/latest) (`GameVault-v1.1.1-Windows-x64.exe`). No installer or extra runtime required.
 
 ## Features
 
