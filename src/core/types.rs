@@ -421,6 +421,8 @@ pub struct AppSettings {
     pub minimize_to_tray: bool,
     #[serde(default = "default_true")]
     pub check_updates_on_startup: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub skipped_update_version: Option<String>,
 }
 
 fn default_true() -> bool {
@@ -452,6 +454,7 @@ impl Default for AppSettings {
             ui_scale: 0.0,
             minimize_to_tray: false,
             check_updates_on_startup: true,
+            skipped_update_version: None,
         }
     }
 }

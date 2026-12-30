@@ -991,12 +991,12 @@ impl GameVaultApp {
                         }
                     } else if let Some(u) = update {
                         self.update_status_msg = Some(format!("Update v{} available!", u.version));
-                        let toast = format!("Update v{} is available!", u.version);
+                        let skipped = !manual
+                            && self.settings.skipped_update_version.as_deref()
+                                == Some(u.version.as_str());
                         self.available_update = Some(u);
-                        if manual {
+                        if !skipped {
                             self.update_modal_open = true;
-                        } else {
-                            self.push_toast(toast, false);
                         }
                     } else {
                         self.available_update = None;
@@ -4598,6 +4598,7 @@ impl GameVaultApp {
 
         let mut keep_open = true;
         let mut start_install = false;
+        let mut skip_version = false;
         let installing = self.is_installing_update;
 
         egui::Window::new(format!("Update Available — v{}", upd.version))
@@ -4714,6 +4715,10 @@ impl GameVaultApp {
                             if ui.button("Later").clicked() {
                                 keep_open = false;
                             }
+                            if ui.button(format!("Skip v{}", upd.version)).clicked() {
+                                skip_version = true;
+                                keep_open = false;
+                            }
                         });
                     });
                 }
@@ -4721,8 +4726,15 @@ impl GameVaultApp {
 
         if start_install {
             self.spawn_install_update(upd);
-        } else if !keep_open && !installing {
-            self.update_modal_open = false;
+        } else {
+            if skip_version {
+                self.settings.skipped_update_version = Some(upd.version);
+                self.storage.save_settings(&self.settings);
+                self.push_toast("Skipped update popup (still available in top bar)", false);
+            }
+            if !keep_open && !installing {
+                self.update_modal_open = false;
+            }
         }
     }
 
@@ -5064,8 +5076,9 @@ fn main() -> eframe::Result<()> {
     }
 
     let mut viewport = egui::ViewportBuilder::default()
-        .with_inner_size([1400.0, 900.0])
+        .with_inner_size([1360.0, 860.0])
         .with_min_inner_size([980.0, 640.0])
+        .with_clamp_size_to_monitor_size(true)
         .with_title("GameVault (Native Rust)");
     if let Some(icon) = load_app_icon() {
         viewport = viewport.with_icon(icon);
@@ -5073,6 +5086,8 @@ fn main() -> eframe::Result<()> {
 
     let options = eframe::NativeOptions {
         viewport,
+        centered: true,
+        persist_window: false,
         ..Default::default()
     };
     eframe::run_native(
