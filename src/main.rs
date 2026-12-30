@@ -115,6 +115,14 @@ enum GridSize {
     Large,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SettingsTab {
+    General,
+    Launchers,
+    Data,
+    Updates,
+}
+
 #[derive(Default)]
 struct SidebarCounts {
     total: usize,
@@ -214,6 +222,7 @@ struct GameVaultApp {
 
     search_modal: Option<SearchModal>,
     settings_open: bool,
+    settings_tab: SettingsTab,
     random_picker: Option<RandomPicker>,
     available_update: Option<ReleaseUpdate>,
     update_modal_open: bool,
@@ -250,6 +259,8 @@ impl GameVaultApp {
             hydrate_games_from_cache(&mut games, &storage);
         }
 
+        let accent_init = rgb_arr(settings.accent_theme.rgb());
+        apply_accent_to_visuals(&cc.egui_ctx, accent_init);
         let cover_cache = CoverCache::new(storage.covers_dir());
         let tray_icon_rgba = load_app_icon_rgba();
         let tray = TrayManager::new(cc.egui_ctx.clone(), &games, tray_icon_rgba);
@@ -294,6 +305,7 @@ impl GameVaultApp {
             show_new_collection: false,
             search_modal: None,
             settings_open: false,
+            settings_tab: SettingsTab::General,
             random_picker: None,
             available_update: None,
             update_modal_open: false,
@@ -1274,6 +1286,93 @@ fn apply_dark_glass_theme(ctx: &egui::Context) {
     style.spacing.button_padding = Vec2::new(11.0, 6.0);
     style.spacing.item_spacing = Vec2::new(8.0, 6.0);
     ctx.set_style(style);
+}
+
+fn apply_accent_to_visuals(ctx: &egui::Context, accent: Color32) {
+    let mut visuals = ctx.style().visuals.clone();
+    visuals.selection.bg_fill = rgba(accent.r(), accent.g(), accent.b(), 48);
+    visuals.selection.stroke = Stroke::new(1.0_f32, rgba(accent.r(), accent.g(), accent.b(), 165));
+    visuals.widgets.active.bg_stroke = Stroke::new(1.0_f32, accent);
+    visuals.hyperlink_color = accent;
+    ctx.set_visuals(visuals);
+}
+
+fn draw_modal_backdrop(ctx: &egui::Context, id_salt: &str) -> bool {
+    let screen = ctx.screen_rect();
+    let mut clicked = false;
+    egui::Area::new(egui::Id::new(id_salt))
+        .order(egui::Order::Middle)
+        .fixed_pos(screen.min)
+        .show(ctx, |ui| {
+            let (rect, resp) = ui.allocate_exact_size(screen.size(), egui::Sense::click());
+            ui.painter()
+                .rect_filled(rect, CornerRadius::ZERO, rgba(5, 7, 12, 170));
+            clicked = resp.clicked();
+        });
+    clicked
+}
+
+fn toggle_switch(ui: &mut egui::Ui, on: &mut bool, accent: Color32) -> bool {
+    let desired = Vec2::new(38.0, 20.0);
+    let (rect, resp) = ui.allocate_exact_size(desired, egui::Sense::click());
+    if resp.hovered() {
+        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+    }
+    let changed = resp.clicked();
+    if changed {
+        *on = !*on;
+    }
+    let bg = if *on {
+        rgba(accent.r(), accent.g(), accent.b(), 200)
+    } else if resp.hovered() {
+        rgba(255, 255, 255, 34)
+    } else {
+        rgba(255, 255, 255, 20)
+    };
+    let border = if *on {
+        Stroke::new(1.0_f32, accent)
+    } else {
+        Stroke::new(1.0_f32, rgba(255, 255, 255, 42))
+    };
+    ui.painter().rect_filled(rect, CornerRadius::same(10), bg);
+    ui.painter()
+        .rect_stroke(rect, CornerRadius::same(10), border, StrokeKind::Inside);
+    let knob_x = if *on {
+        rect.right() - 10.0
+    } else {
+        rect.left() + 10.0
+    };
+    ui.painter().circle_filled(
+        egui::pos2(knob_x, rect.center().y),
+        7.0,
+        if *on { Color32::WHITE } else { TEXT_SECONDARY },
+    );
+    changed
+}
+
+fn setting_toggle_row(
+    ui: &mut egui::Ui,
+    title: &str,
+    subtitle: &str,
+    value: &mut bool,
+    accent: Color32,
+) -> bool {
+    let mut changed = false;
+    let avail_w = ui.available_width();
+    ui.horizontal(|ui| {
+        ui.vertical(|ui| {
+            ui.set_max_width((avail_w - 58.0).max(160.0));
+            ui.spacing_mut().item_spacing.y = 1.0;
+            ui.label(RichText::new(title).size(13.5).color(TEXT_PRIMARY));
+            ui.label(RichText::new(subtitle).size(11.5).color(TEXT_MUTED));
+        });
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            if toggle_switch(ui, value, accent) {
+                changed = true;
+            }
+        });
+    });
+    changed
 }
 
 fn rgb_arr(c: [u8; 3]) -> Color32 {
@@ -3893,6 +3992,9 @@ impl GameVaultApp {
         let mut trigger_search = false;
         let mut apply_item: Option<CatalogSearchResult> = None;
         let mut save_local = false;
+        if draw_modal_backdrop(ctx, "search_backdrop") {
+            keep_open = false;
+        }
 
         egui::Window::new(if modal.is_rematch {
             "Match / Edit Game"
@@ -4144,6 +4246,7 @@ impl GameVaultApp {
         }
         let mut open = self.settings_open;
         let mut changed = false;
+        let mut accent_changed = false;
         let mut clear_cache = false;
         let mut make_shortcut = false;
         let mut export_backup = false;
@@ -4151,287 +4254,851 @@ impl GameVaultApp {
         let mut open_data_dir = false;
         let mut toggle_portable = false;
         let mut check_updates = false;
+        let mut open_update_modal = false;
         let accent = self.accent();
 
-        egui::Window::new("Settings")
-            .open(&mut open)
+        if draw_modal_backdrop(ctx, "settings_backdrop") {
+            open = false;
+        }
+
+        let modal_frame = egui::Frame::new()
+            .fill(rgb(13, 17, 26))
+            .stroke(Stroke::new(1.0_f32, rgba(255, 255, 255, 32)))
+            .corner_radius(CornerRadius::same(14))
+            .inner_margin(Margin::same(20));
+
+        egui::Window::new("settings_modal")
+            .title_bar(false)
             .collapsible(false)
             .resizable(false)
-            .fixed_size(Vec2::new(580.0, 560.0))
+            .fixed_size(Vec2::new(660.0, 560.0))
             .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
+            .frame(modal_frame)
             .show(ctx, |ui| {
-                ScrollArea::vertical()
-                    .id_salt("settings_scroll")
-                    .auto_shrink([false, false])
-                    .show(ui, |ui| {
-                        // Appearance
-                        ui.label(
-                            RichText::new("APPEARANCE")
-                                .size(11.0)
-                                .strong()
-                                .color(TEXT_MUTED),
-                        );
-                        ui.add_space(4.0);
-                        ui.horizontal_wrapped(|ui| {
-                            ui.label(RichText::new("Accent:").size(13.0).color(TEXT_SECONDARY));
-                            for theme in AccentTheme::ALL {
-                                let col = rgb_arr(theme.rgb());
-                                let active = self.settings.accent_theme == theme;
-                                let btn = egui::Button::new(
-                                    RichText::new(theme.label())
-                                        .size(12.0)
-                                        .color(if active { BG_DARK } else { Color32::WHITE }),
-                                )
-                                .fill(if active {
-                                    col
-                                } else {
-                                    rgba(col.r(), col.g(), col.b(), 30)
-                                })
-                                .stroke(Stroke::new(1.0_f32, rgba(col.r(), col.g(), col.b(), 140)))
-                                .corner_radius(CornerRadius::same(10));
-                                if ui.add(btn).clicked() {
-                                    self.settings.accent_theme = theme;
-                                    changed = true;
-                                }
-                            }
-                        });
-                        ui.add_space(6.0);
-                        ui.horizontal(|ui| {
-                            let mut auto_scale = self.settings.ui_scale < 0.85;
-                            if ui.checkbox(&mut auto_scale, "Auto UI Scale").changed() {
-                                self.settings.ui_scale = if auto_scale { 0.0 } else { 1.10 };
-                                changed = true;
-                            }
-                            if !auto_scale {
-                                let mut pct = (self.settings.ui_scale * 100.0).round() as i32;
-                                if ui
-                                    .add(egui::Slider::new(&mut pct, 90..=130).suffix("%"))
-                                    .changed()
-                                {
-                                    self.settings.ui_scale = pct as f32 / 100.0;
-                                    changed = true;
-                                }
-                            } else {
-                                ui.label(
-                                    RichText::new("(100% windowed, 112% maximized)")
-                                        .size(11.5)
-                                        .color(TEXT_MUTED),
-                                );
-                            }
-                        });
-                        ui.add_space(8.0);
-                        ui.separator();
-                        ui.add_space(8.0);
+                let inner_w = ui.available_width();
 
-                        // System Tray
-                        ui.label(
-                            RichText::new("SYSTEM TRAY")
-                                .size(11.0)
-                                .strong()
-                                .color(TEXT_MUTED),
-                        );
-                        if ui
-                            .checkbox(
-                                &mut self.settings.minimize_to_tray,
-                                "Minimize to system tray when closing window",
-                            )
-                            .changed()
-                        {
-                            changed = true;
-                        }
-                        ui.add_space(8.0);
-                        ui.separator();
-                        ui.add_space(8.0);
-
-                        // Auto-Scan Launchers
-                        ui.label(
-                            RichText::new("AUTO-SCAN LAUNCHERS")
-                                .size(11.0)
-                                .strong()
-                                .color(TEXT_MUTED),
-                        );
-                        ui.horizontal_wrapped(|ui| {
-                            for l in LauncherId::ALL {
-                                let mut en = self.settings.is_launcher_enabled(l);
-                                if ui.checkbox(&mut en, l.label()).changed() {
-                                    self.settings
-                                        .enabled_launchers
-                                        .insert(l.key().to_string(), en);
-                                    changed = true;
-                                }
-                            }
-                        });
-                        ui.add_space(10.0);
-                        ui.horizontal(|ui| {
+                // Custom header
+                ui.horizontal(|ui| {
+                    ui.label(
+                        RichText::new("Settings")
+                            .size(20.0)
+                            .strong()
+                            .color(Color32::WHITE),
+                    );
+                    ui.add_space(4.0);
+                    egui::Frame::new()
+                        .fill(rgba(accent.r(), accent.g(), accent.b(), 26))
+                        .stroke(Stroke::new(1.0_f32, rgba(accent.r(), accent.g(), accent.b(), 85)))
+                        .corner_radius(CornerRadius::same(6))
+                        .inner_margin(Margin::symmetric(7, 2))
+                        .show(ui, |ui| {
                             ui.label(
-                                RichText::new("CUSTOM SCAN FOLDERS")
+                                RichText::new(format!("v{CURRENT_VERSION}"))
                                     .size(11.0)
                                     .strong()
-                                    .color(TEXT_MUTED),
+                                    .color(accent),
                             );
-                            if ui.small_button("+ Add Folder").clicked() {
-                                if let Some(p) = rfd::FileDialog::new().pick_folder() {
-                                    let s = p.to_string_lossy().to_string();
-                                    if !self.settings.custom_folders.contains(&s) {
-                                        self.settings.custom_folders.push(s);
+                        });
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        let (xrect, xresp) =
+                            ui.allocate_exact_size(Vec2::new(28.0, 28.0), egui::Sense::click());
+                        if xresp.hovered() {
+                            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                            ui.painter().rect_filled(
+                                xrect,
+                                CornerRadius::same(7),
+                                rgba(255, 255, 255, 20),
+                            );
+                        }
+                        ui.painter().text(
+                            xrect.center(),
+                            egui::Align2::CENTER_CENTER,
+                            "x",
+                            FontId::proportional(15.0),
+                            if xresp.hovered() {
+                                Color32::WHITE
+                            } else {
+                                TEXT_MUTED
+                            },
+                        );
+                        if xresp.clicked() {
+                            open = false;
+                        }
+                    });
+                });
+
+                ui.add_space(12.0);
+
+                // Segmented Dark Glass tab bar
+                egui::Frame::new()
+                    .fill(rgba(255, 255, 255, 8))
+                    .stroke(Stroke::new(1.0_f32, BORDER_SUBTLE))
+                    .corner_radius(CornerRadius::same(10))
+                    .inner_margin(Margin::same(4))
+                    .show(ui, |ui| {
+                        let tab_w = ((inner_w - 8.0) - 12.0) / 4.0;
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 4.0;
+                            for (tab, lbl) in [
+                                (SettingsTab::General, "General"),
+                                (SettingsTab::Launchers, "Launchers"),
+                                (SettingsTab::Data, "Data & Backup"),
+                                (SettingsTab::Updates, "Updates"),
+                            ] {
+                                let active = self.settings_tab == tab;
+                                let (trect, tresp) = ui.allocate_exact_size(
+                                    Vec2::new(tab_w.max(80.0), 30.0),
+                                    egui::Sense::click(),
+                                );
+                                if tresp.hovered() {
+                                    ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                                }
+                                let bg = if active {
+                                    rgba(accent.r(), accent.g(), accent.b(), 34)
+                                } else if tresp.hovered() {
+                                    rgba(255, 255, 255, 14)
+                                } else {
+                                    Color32::TRANSPARENT
+                                };
+                                ui.painter().rect_filled(trect, CornerRadius::same(7), bg);
+                                if active {
+                                    ui.painter().rect_stroke(
+                                        trect,
+                                        CornerRadius::same(7),
+                                        Stroke::new(
+                                            1.0_f32,
+                                            rgba(accent.r(), accent.g(), accent.b(), 95),
+                                        ),
+                                        StrokeKind::Inside,
+                                    );
+                                }
+                                ui.painter().text(
+                                    trect.center(),
+                                    egui::Align2::CENTER_CENTER,
+                                    lbl,
+                                    FontId::proportional(13.0),
+                                    if active {
+                                        accent
+                                    } else if tresp.hovered() {
+                                        TEXT_PRIMARY
+                                    } else {
+                                        TEXT_SECONDARY
+                                    },
+                                );
+                                if tresp.clicked() {
+                                    self.settings_tab = tab;
+                                }
+                            }
+                        });
+                    });
+
+                ui.add_space(14.0);
+
+                // Tab body inside scroll area
+                ScrollArea::vertical()
+                    .id_salt(("settings_scroll", self.settings_tab as u8))
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        let card_w = (ui.available_width() - 4.0).max(280.0);
+                        match self.settings_tab {
+                            SettingsTab::General => {
+                                glass_card_sized(ui, card_w, 0.0, |ui| {
+                                    ui.label(
+                                        RichText::new("APPEARANCE")
+                                            .size(10.5)
+                                            .strong()
+                                            .color(TEXT_MUTED),
+                                    );
+                                    ui.add_space(8.0);
+                                    ui.label(
+                                        RichText::new("Accent Theme")
+                                            .size(13.5)
+                                            .color(TEXT_PRIMARY),
+                                    );
+                                    ui.add_space(6.0);
+                                    ui.horizontal_wrapped(|ui| {
+                                        ui.spacing_mut().item_spacing = Vec2::new(8.0, 6.0);
+                                        for theme in AccentTheme::ALL {
+                                            let col = rgb_arr(theme.rgb());
+                                            let active = self.settings.accent_theme == theme;
+                                            let lbl = theme.label();
+                                            let font = FontId::proportional(12.5);
+                                            let g = ui.painter().layout_no_wrap(
+                                                lbl.to_string(),
+                                                font.clone(),
+                                                Color32::WHITE,
+                                            );
+                                            let (srect, sresp) = ui.allocate_exact_size(
+                                                Vec2::new(g.size().x + 36.0, 30.0),
+                                                egui::Sense::click(),
+                                            );
+                                            if sresp.hovered() {
+                                                ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                                            }
+                                            ui.painter().rect_filled(
+                                                srect,
+                                                CornerRadius::same(15),
+                                                if active {
+                                                    rgba(col.r(), col.g(), col.b(), 44)
+                                                } else if sresp.hovered() {
+                                                    rgba(255, 255, 255, 16)
+                                                } else {
+                                                    rgba(255, 255, 255, 8)
+                                                },
+                                            );
+                                            ui.painter().rect_stroke(
+                                                srect,
+                                                CornerRadius::same(15),
+                                                Stroke::new(
+                                                    if active { 1.5_f32 } else { 1.0_f32 },
+                                                    if active {
+                                                        col
+                                                    } else {
+                                                        rgba(255, 255, 255, 24)
+                                                    },
+                                                ),
+                                                StrokeKind::Inside,
+                                            );
+                                            ui.painter().circle_filled(
+                                                egui::pos2(srect.left() + 14.0, srect.center().y),
+                                                5.5,
+                                                col,
+                                            );
+                                            ui.painter().text(
+                                                egui::pos2(srect.left() + 26.0, srect.center().y),
+                                                egui::Align2::LEFT_CENTER,
+                                                lbl,
+                                                font,
+                                                if active {
+                                                    Color32::WHITE
+                                                } else {
+                                                    TEXT_SECONDARY
+                                                },
+                                            );
+                                            if sresp.clicked() {
+                                                self.settings.accent_theme = theme;
+                                                changed = true;
+                                                accent_changed = true;
+                                            }
+                                        }
+                                    });
+
+                                    ui.add_space(12.0);
+                                    ui.separator();
+                                    ui.add_space(10.0);
+
+                                    let mut auto_scale = self.settings.ui_scale < 0.85;
+                                    if setting_toggle_row(
+                                        ui,
+                                        "Auto UI Scale",
+                                        "Automatically scales to 112% when maximized or fullscreen",
+                                        &mut auto_scale,
+                                        accent,
+                                    ) {
+                                        self.settings.ui_scale =
+                                            if auto_scale { 0.0 } else { 1.10 };
                                         changed = true;
                                     }
-                                }
-                            }
-                        });
-                        let mut remove_idx = None;
-                        for (i, f) in self.settings.custom_folders.iter().enumerate() {
-                            ui.horizontal(|ui| {
-                                ui.label(RichText::new(f).monospace().size(11.5));
-                                if ui.small_button("x").clicked() {
-                                    remove_idx = Some(i);
-                                }
-                            });
-                        }
-                        if let Some(i) = remove_idx {
-                            self.settings.custom_folders.remove(i);
-                            changed = true;
-                        }
-                        ui.add_space(8.0);
-                        if ui
-                            .checkbox(
-                                &mut self.settings.show_tools,
-                                "Show tools & dedicated servers",
-                            )
-                            .changed()
-                        {
-                            changed = true;
-                            self.view_dirty = true;
-                        }
-                        ui.add_space(8.0);
-                        ui.separator();
-                        ui.add_space(8.0);
+                                    if !auto_scale {
+                                        ui.add_space(8.0);
+                                        ui.horizontal(|ui| {
+                                            ui.label(
+                                                RichText::new("Manual Scale")
+                                                    .size(12.5)
+                                                    .color(TEXT_SECONDARY),
+                                            );
+                                            let mut pct =
+                                                (self.settings.ui_scale * 100.0).round() as i32;
+                                            if ui
+                                                .add(
+                                                    egui::Slider::new(&mut pct, 90..=130)
+                                                        .suffix("%"),
+                                                )
+                                                .changed()
+                                            {
+                                                self.settings.ui_scale = pct as f32 / 100.0;
+                                                changed = true;
+                                            }
+                                        });
+                                    }
+                                });
 
-                        // Backup & Portable Mode
-                        ui.label(
-                            RichText::new("BACKUP & PORTABLE MODE")
-                                .size(11.0)
-                                .strong()
-                                .color(TEXT_MUTED),
-                        );
-                        ui.label(
-                            RichText::new(format!(
-                                "Mode: {}  |  {}",
-                                if self.storage.is_portable {
-                                    "Portable"
-                                } else {
-                                    "Standard (%APPDATA%)"
-                                },
-                                self.storage.base_dir.to_string_lossy()
-                            ))
-                            .monospace()
-                            .size(11.0)
-                            .color(TEXT_MUTED),
-                        );
-                        ui.add_space(6.0);
-                        ui.horizontal_wrapped(|ui| {
-                            if ui.button("Export Backup (.json)").clicked() {
-                                export_backup = true;
-                            }
-                            if ui.button("Import Backup (.json)").clicked() {
-                                import_backup = true;
-                            }
-                            if ui.button("Open Data Folder").clicked() {
-                                open_data_dir = true;
-                            }
-                            if ui
-                                .add(
-                                    egui::Button::new(
-                                        RichText::new(if self.storage.is_portable {
-                                            "Disable Portable Mode"
-                                        } else {
-                                            "Enable Portable Mode"
-                                        })
-                                        .color(accent),
-                                    )
-                                    .fill(rgba(accent.r(), accent.g(), accent.b(), 22))
-                                    .stroke(Stroke::new(
-                                        1.0_f32,
-                                        rgba(accent.r(), accent.g(), accent.b(), 80),
-                                    )),
-                                )
-                                .clicked()
-                            {
-                                toggle_portable = true;
-                            }
-                        });
-                        ui.add_space(12.0);
-                        ui.horizontal_wrapped(|ui| {
-                            if ui.button("Create Desktop Shortcut").clicked() {
-                                make_shortcut = true;
-                            }
-                            if ui.button("Clear Cache & Re-fetch").clicked() {
-                                clear_cache = true;
-                            }
-                        });
-                        ui.add_space(8.0);
-                        ui.separator();
-                        ui.add_space(8.0);
+                                ui.add_space(10.0);
 
-                        // Updates
-                        ui.label(
-                            RichText::new("UPDATES")
-                                .size(11.0)
-                                .strong()
-                                .color(TEXT_MUTED),
-                        );
-                        ui.label(
-                            RichText::new(format!("Installed version: v{CURRENT_VERSION}"))
-                                .size(12.0)
-                                .color(TEXT_SECONDARY),
-                        );
-                        if ui
-                            .checkbox(
-                                &mut self.settings.check_updates_on_startup,
-                                "Check for updates automatically on startup",
-                            )
-                            .changed()
-                        {
-                            changed = true;
-                        }
-                        ui.horizontal_wrapped(|ui| {
-                            if ui
-                                .add_enabled(
-                                    !self.is_checking_update && !self.is_installing_update,
-                                    egui::Button::new(if self.is_checking_update {
-                                        "Checking..."
+                                glass_card_sized(ui, card_w, 0.0, |ui| {
+                                    ui.label(
+                                        RichText::new("SYSTEM TRAY")
+                                            .size(10.5)
+                                            .strong()
+                                            .color(TEXT_MUTED),
+                                    );
+                                    ui.add_space(8.0);
+                                    if setting_toggle_row(
+                                        ui,
+                                        "Minimize to system tray on close",
+                                        "Keep GameVault running in the tray for Quick-Launch & playtime tracking",
+                                        &mut self.settings.minimize_to_tray,
+                                        accent,
+                                    ) {
+                                        changed = true;
+                                    }
+                                });
+
+                                ui.add_space(10.0);
+
+                                glass_card_sized(ui, card_w, 0.0, |ui| {
+                                    ui.label(
+                                        RichText::new("DESKTOP INTEGRATION")
+                                            .size(10.5)
+                                            .strong()
+                                            .color(TEXT_MUTED),
+                                    );
+                                    ui.add_space(8.0);
+                                    ui.horizontal(|ui| {
+                                        ui.vertical(|ui| {
+                                            ui.spacing_mut().item_spacing.y = 1.0;
+                                            ui.label(
+                                                RichText::new("Desktop Shortcut")
+                                                    .size(13.5)
+                                                    .color(TEXT_PRIMARY),
+                                            );
+                                            ui.label(
+                                                RichText::new(
+                                                    "Add a GameVault shortcut to your Windows Desktop",
+                                                )
+                                                .size(11.5)
+                                                .color(TEXT_MUTED),
+                                            );
+                                        });
+                                        ui.with_layout(
+                                            egui::Layout::right_to_left(egui::Align::Center),
+                                            |ui| {
+                                                if ui
+                                                    .add(
+                                                        egui::Button::new(
+                                                            RichText::new("Create Shortcut")
+                                                                .size(12.5),
+                                                        )
+                                                        .corner_radius(CornerRadius::same(8)),
+                                                    )
+                                                    .clicked()
+                                                {
+                                                    make_shortcut = true;
+                                                }
+                                            },
+                                        );
+                                    });
+                                });
+                            }
+
+                            SettingsTab::Launchers => {
+                                glass_card_sized(ui, card_w, 0.0, |ui| {
+                                    ui.label(
+                                        RichText::new("AUTO-SCAN LAUNCHERS")
+                                            .size(10.5)
+                                            .strong()
+                                            .color(TEXT_MUTED),
+                                    );
+                                    ui.add_space(8.0);
+                                    let col_gap = 8.0_f32;
+                                    let chip_w = ((ui.available_width() - col_gap) * 0.5).max(120.0);
+                                    for pair in LauncherId::ALL.chunks(2) {
+                                        ui.horizontal(|ui| {
+                                            ui.spacing_mut().item_spacing.x = col_gap;
+                                            for &l in pair {
+                                                let en = self.settings.is_launcher_enabled(l);
+                                                let lc = rgb_arr(l.color_rgb());
+                                                let (crect, cresp) = ui.allocate_exact_size(
+                                                    Vec2::new(chip_w, 34.0),
+                                                    egui::Sense::click(),
+                                                );
+                                                if cresp.hovered() {
+                                                    ui.ctx()
+                                                        .set_cursor_icon(CursorIcon::PointingHand);
+                                                }
+                                                let bg = if en {
+                                                    rgba(lc.r(), lc.g(), lc.b(), 22)
+                                                } else if cresp.hovered() {
+                                                    rgba(255, 255, 255, 12)
+                                                } else {
+                                                    rgba(255, 255, 255, 6)
+                                                };
+                                                let stroke = if en {
+                                                    Stroke::new(
+                                                        1.0_f32,
+                                                        rgba(lc.r(), lc.g(), lc.b(), 95),
+                                                    )
+                                                } else {
+                                                    Stroke::new(1.0_f32, BORDER_SUBTLE)
+                                                };
+                                                ui.painter().rect_filled(
+                                                    crect,
+                                                    CornerRadius::same(9),
+                                                    bg,
+                                                );
+                                                ui.painter().rect_stroke(
+                                                    crect,
+                                                    CornerRadius::same(9),
+                                                    stroke,
+                                                    StrokeKind::Inside,
+                                                );
+                                                ui.painter().circle_filled(
+                                                    egui::pos2(
+                                                        crect.left() + 14.0,
+                                                        crect.center().y,
+                                                    ),
+                                                    4.0,
+                                                    if en {
+                                                        lc
+                                                    } else {
+                                                        rgba(lc.r(), lc.g(), lc.b(), 80)
+                                                    },
+                                                );
+                                                ui.painter().text(
+                                                    egui::pos2(
+                                                        crect.left() + 26.0,
+                                                        crect.center().y,
+                                                    ),
+                                                    egui::Align2::LEFT_CENTER,
+                                                    l.label(),
+                                                    FontId::proportional(12.5),
+                                                    if en {
+                                                        Color32::WHITE
+                                                    } else {
+                                                        TEXT_MUTED
+                                                    },
+                                                );
+                                                let pill_rect = Rect::from_min_size(
+                                                    egui::pos2(
+                                                        crect.right() - 40.0,
+                                                        crect.center().y - 9.0,
+                                                    ),
+                                                    Vec2::new(30.0, 18.0),
+                                                );
+                                                ui.painter().rect_filled(
+                                                    pill_rect,
+                                                    CornerRadius::same(9),
+                                                    if en {
+                                                        rgba(lc.r(), lc.g(), lc.b(), 45)
+                                                    } else {
+                                                        rgba(255, 255, 255, 10)
+                                                    },
+                                                );
+                                                ui.painter().text(
+                                                    pill_rect.center(),
+                                                    egui::Align2::CENTER_CENTER,
+                                                    if en { "ON" } else { "OFF" },
+                                                    FontId::proportional(9.5),
+                                                    if en { Color32::WHITE } else { TEXT_MUTED },
+                                                );
+                                                if cresp.clicked() {
+                                                    self.settings
+                                                        .enabled_launchers
+                                                        .insert(l.key().to_string(), !en);
+                                                    changed = true;
+                                                }
+                                            }
+                                        });
+                                        ui.add_space(6.0);
+                                    }
+                                });
+
+                                ui.add_space(10.0);
+
+                                glass_card_sized(ui, card_w, 0.0, |ui| {
+                                    ui.horizontal(|ui| {
+                                        inline_section_label(
+                                            ui,
+                                            "CUSTOM SCAN FOLDERS",
+                                            10.5,
+                                            26.0,
+                                        );
+                                        ui.with_layout(
+                                            egui::Layout::right_to_left(egui::Align::Center),
+                                            |ui| {
+                                                if ui
+                                                    .add(
+                                                        egui::Button::new(
+                                                            RichText::new("+ Add Folder")
+                                                                .size(12.0)
+                                                                .color(accent),
+                                                        )
+                                                        .fill(rgba(
+                                                            accent.r(),
+                                                            accent.g(),
+                                                            accent.b(),
+                                                            26,
+                                                        ))
+                                                        .stroke(Stroke::new(
+                                                            1.0_f32,
+                                                            rgba(
+                                                                accent.r(),
+                                                                accent.g(),
+                                                                accent.b(),
+                                                                90,
+                                                            ),
+                                                        ))
+                                                        .corner_radius(CornerRadius::same(7))
+                                                        .min_size(Vec2::new(0.0, 26.0)),
+                                                    )
+                                                    .clicked()
+                                                {
+                                                    if let Some(p) =
+                                                        rfd::FileDialog::new().pick_folder()
+                                                    {
+                                                        let s = p.to_string_lossy().to_string();
+                                                        if !self
+                                                            .settings
+                                                            .custom_folders
+                                                            .contains(&s)
+                                                        {
+                                                            self.settings.custom_folders.push(s);
+                                                            changed = true;
+                                                        }
+                                                    }
+                                                }
+                                            },
+                                        );
+                                    });
+                                    ui.add_space(6.0);
+                                    let mut remove_idx = None;
+                                    if self.settings.custom_folders.is_empty() {
+                                        ui.label(
+                                            RichText::new(
+                                                "No custom folders configured yet.",
+                                            )
+                                            .size(12.0)
+                                            .color(TEXT_MUTED),
+                                        );
                                     } else {
-                                        "Check for Updates"
-                                    }),
-                                )
-                                .clicked()
-                            {
-                                check_updates = true;
+                                        for (i, f) in
+                                            self.settings.custom_folders.iter().enumerate()
+                                        {
+                                            egui::Frame::new()
+                                                .fill(rgba(255, 255, 255, 8))
+                                                .stroke(Stroke::new(1.0_f32, BORDER_SUBTLE))
+                                                .corner_radius(CornerRadius::same(8))
+                                                .inner_margin(Margin::symmetric(10, 6))
+                                                .show(ui, |ui| {
+                                                    ui.horizontal(|ui| {
+                                                        ui.label(
+                                                            RichText::new(f)
+                                                                .monospace()
+                                                                .size(12.0)
+                                                                .color(TEXT_PRIMARY),
+                                                        );
+                                                        ui.with_layout(
+                                                            egui::Layout::right_to_left(
+                                                                egui::Align::Center,
+                                                            ),
+                                                            |ui| {
+                                                                if ui
+                                                                    .add(
+                                                                        egui::Button::new(
+                                                                            RichText::new("Remove")
+                                                                                .size(11.0)
+                                                                                .color(TEXT_MUTED),
+                                                                        )
+                                                                        .fill(Color32::TRANSPARENT)
+                                                                        .stroke(Stroke::NONE),
+                                                                    )
+                                                                    .clicked()
+                                                                {
+                                                                    remove_idx = Some(i);
+                                                                }
+                                                            },
+                                                        );
+                                                    });
+                                                });
+                                            ui.add_space(4.0);
+                                        }
+                                    }
+                                    if let Some(i) = remove_idx {
+                                        self.settings.custom_folders.remove(i);
+                                        changed = true;
+                                    }
+                                });
+
+                                ui.add_space(10.0);
+
+                                glass_card_sized(ui, card_w, 0.0, |ui| {
+                                    ui.label(
+                                        RichText::new("LIBRARY FILTERING")
+                                            .size(10.5)
+                                            .strong()
+                                            .color(TEXT_MUTED),
+                                    );
+                                    ui.add_space(8.0);
+                                    if setting_toggle_row(
+                                        ui,
+                                        "Show tools & dedicated servers",
+                                        "Include redistributables, SDKs, and Steam server apps",
+                                        &mut self.settings.show_tools,
+                                        accent,
+                                    ) {
+                                        changed = true;
+                                        self.view_dirty = true;
+                                    }
+                                });
                             }
-                            if let Some(ref upd) = self.available_update {
-                                if ui
-                                    .add(
-                                        egui::Button::new(
-                                            RichText::new(format!("Install v{}", upd.version))
-                                                .color(BG_DARK)
-                                                .strong(),
+
+                            SettingsTab::Data => {
+                                glass_card_sized(ui, card_w, 0.0, |ui| {
+                                    ui.horizontal(|ui| {
+                                        inline_section_label(ui, "STORAGE MODE", 10.5, 22.0);
+                                        let badge_col = if self.storage.is_portable {
+                                            ACCENT_EMERALD
+                                        } else {
+                                            TEXT_MUTED
+                                        };
+                                        egui::Frame::new()
+                                            .fill(rgba(badge_col.r(), badge_col.g(), badge_col.b(), 26))
+                                            .stroke(Stroke::new(
+                                                1.0_f32,
+                                                rgba(badge_col.r(), badge_col.g(), badge_col.b(), 90),
+                                            ))
+                                            .corner_radius(CornerRadius::same(10))
+                                            .inner_margin(Margin::symmetric(8, 2))
+                                            .show(ui, |ui| {
+                                                ui.label(
+                                                    RichText::new(if self.storage.is_portable {
+                                                        "Portable"
+                                                    } else {
+                                                        "Standard (%APPDATA%)"
+                                                    })
+                                                    .size(10.5)
+                                                    .strong()
+                                                    .color(badge_col),
+                                                );
+                                            });
+                                    });
+                                    ui.add_space(8.0);
+                                    egui::Frame::new()
+                                        .fill(rgba(0, 0, 0, 90))
+                                        .stroke(Stroke::new(1.0_f32, BORDER_SUBTLE))
+                                        .corner_radius(CornerRadius::same(8))
+                                        .inner_margin(Margin::symmetric(10, 7))
+                                        .show(ui, |ui| {
+                                            ui.label(
+                                                RichText::new(
+                                                    self.storage.base_dir.to_string_lossy(),
+                                                )
+                                                .monospace()
+                                                .size(11.5)
+                                                .color(TEXT_SECONDARY),
+                                            );
+                                        });
+                                    ui.add_space(10.0);
+                                    ui.horizontal_wrapped(|ui| {
+                                        if ui.button("Open Data Folder").clicked() {
+                                            open_data_dir = true;
+                                        }
+                                        if ui
+                                            .add(
+                                                egui::Button::new(
+                                                    RichText::new(if self.storage.is_portable {
+                                                        "Disable Portable Mode"
+                                                    } else {
+                                                        "Enable Portable Mode"
+                                                    })
+                                                    .color(accent),
+                                                )
+                                                .fill(rgba(accent.r(), accent.g(), accent.b(), 26))
+                                                .stroke(Stroke::new(
+                                                    1.0_f32,
+                                                    rgba(accent.r(), accent.g(), accent.b(), 90),
+                                                )),
+                                            )
+                                            .clicked()
+                                        {
+                                            toggle_portable = true;
+                                        }
+                                    });
+                                });
+
+                                ui.add_space(10.0);
+
+                                glass_card_sized(ui, card_w, 0.0, |ui| {
+                                    ui.label(
+                                        RichText::new("LIBRARY BACKUP")
+                                            .size(10.5)
+                                            .strong()
+                                            .color(TEXT_MUTED),
+                                    );
+                                    ui.add_space(6.0);
+                                    ui.label(
+                                        RichText::new(
+                                            "Export or restore your library, favorites, collections, notes, and settings as JSON.",
                                         )
-                                        .fill(ACCENT_EMERALD)
-                                        .stroke(Stroke::NONE),
-                                    )
-                                    .clicked()
-                                {
-                                    self.update_modal_open = true;
-                                }
+                                        .size(12.0)
+                                        .color(TEXT_MUTED),
+                                    );
+                                    ui.add_space(8.0);
+                                    ui.horizontal_wrapped(|ui| {
+                                        if ui.button("Export Backup (.json)").clicked() {
+                                            export_backup = true;
+                                        }
+                                        if ui.button("Import Backup (.json)").clicked() {
+                                            import_backup = true;
+                                        }
+                                    });
+                                });
+
+                                ui.add_space(10.0);
+
+                                glass_card_sized(ui, card_w, 0.0, |ui| {
+                                    ui.label(
+                                        RichText::new("MAINTENANCE")
+                                            .size(10.5)
+                                            .strong()
+                                            .color(TEXT_MUTED),
+                                    );
+                                    ui.add_space(6.0);
+                                    ui.horizontal(|ui| {
+                                        ui.vertical(|ui| {
+                                            ui.set_max_width((ui.available_width() - 190.0).max(160.0));
+                                            ui.spacing_mut().item_spacing.y = 1.0;
+                                            ui.label(
+                                                RichText::new("Reset Metadata & Cover Cache")
+                                                    .size(13.5)
+                                                    .color(TEXT_PRIMARY),
+                                            );
+                                            ui.label(
+                                                RichText::new(
+                                                    "Clears cached covers/reviews and re-scans your library",
+                                                )
+                                                .size(11.5)
+                                                .color(TEXT_MUTED),
+                                            );
+                                        });
+                                        ui.with_layout(
+                                            egui::Layout::right_to_left(egui::Align::Center),
+                                            |ui| {
+                                                if ui
+                                                    .add(
+                                                        egui::Button::new(
+                                                            RichText::new("Clear Cache & Re-fetch")
+                                                                .size(12.0)
+                                                                .color(ACCENT_ROSE),
+                                                        )
+                                                        .fill(rgba(251, 113, 133, 22))
+                                                        .stroke(Stroke::new(
+                                                            1.0_f32,
+                                                            rgba(251, 113, 133, 95),
+                                                        ))
+                                                        .corner_radius(CornerRadius::same(8)),
+                                                    )
+                                                    .clicked()
+                                                {
+                                                    clear_cache = true;
+                                                }
+                                            },
+                                        );
+                                    });
+                                });
                             }
-                            if let Some(ref msg) = self.update_status_msg {
-                                ui.label(RichText::new(msg).size(11.5).color(TEXT_MUTED));
+
+                            SettingsTab::Updates => {
+                                glass_card_sized(ui, card_w, 0.0, |ui| {
+                                    ui.label(
+                                        RichText::new("GAMEVAULT UPDATES")
+                                            .size(10.5)
+                                            .strong()
+                                            .color(TEXT_MUTED),
+                                    );
+                                    ui.add_space(8.0);
+                                    ui.horizontal(|ui| {
+                                        ui.label(
+                                            RichText::new(format!("Installed: v{CURRENT_VERSION}"))
+                                                .size(14.5)
+                                                .strong()
+                                                .color(Color32::WHITE),
+                                        );
+                                        ui.label(RichText::new("|").color(rgba(255, 255, 255, 35)));
+                                        if ui
+                                            .link(
+                                                RichText::new("github.com/psijico/GameVault")
+                                                    .size(12.5)
+                                                    .color(accent),
+                                            )
+                                            .clicked()
+                                        {
+                                            let _ = open_external(
+                                                "https://github.com/psijico/GameVault",
+                                            );
+                                        }
+                                    });
+                                    ui.add_space(12.0);
+                                    if setting_toggle_row(
+                                        ui,
+                                        "Check for updates automatically on startup",
+                                        "Shows an update popup automatically when a new GitHub release is posted",
+                                        &mut self.settings.check_updates_on_startup,
+                                        accent,
+                                    ) {
+                                        changed = true;
+                                    }
+                                    ui.add_space(12.0);
+                                    ui.horizontal_wrapped(|ui| {
+                                        if ui
+                                            .add_enabled(
+                                                !self.is_checking_update
+                                                    && !self.is_installing_update,
+                                                egui::Button::new(
+                                                    RichText::new(if self.is_checking_update {
+                                                        "Checking..."
+                                                    } else {
+                                                        "Check for Updates"
+                                                    })
+                                                    .color(accent),
+                                                )
+                                                .fill(rgba(accent.r(), accent.g(), accent.b(), 26))
+                                                .stroke(Stroke::new(
+                                                    1.0_f32,
+                                                    rgba(accent.r(), accent.g(), accent.b(), 90),
+                                                )),
+                                            )
+                                            .clicked()
+                                        {
+                                            check_updates = true;
+                                        }
+                                        if let Some(ref upd) = self.available_update {
+                                            if ui
+                                                .add(
+                                                    egui::Button::new(
+                                                        RichText::new(format!(
+                                                            "Install v{}",
+                                                            upd.version
+                                                        ))
+                                                        .color(BG_DARK)
+                                                        .strong(),
+                                                    )
+                                                    .fill(ACCENT_EMERALD)
+                                                    .stroke(Stroke::NONE),
+                                                )
+                                                .clicked()
+                                            {
+                                                open_update_modal = true;
+                                            }
+                                        }
+                                    });
+                                    if let Some(ref msg) = self.update_status_msg {
+                                        ui.add_space(8.0);
+                                        ui.label(RichText::new(msg).size(12.0).color(TEXT_MUTED));
+                                    }
+                                });
                             }
-                        });
+                        }
                     });
             });
 
         self.settings_open = open;
+        if open_update_modal {
+            self.update_modal_open = true;
+        }
+        if accent_changed {
+            apply_accent_to_visuals(ctx, self.accent());
+        }
         if check_updates {
             self.spawn_check_updates(true);
         }
@@ -4533,6 +5200,9 @@ impl GameVaultApp {
         }
 
         let url = shots[idx].clone();
+        if draw_modal_backdrop(ctx, "lightbox_backdrop") {
+            keep = false;
+        }
         egui::Window::new(format!("Screenshot ({} / {})", idx + 1, shots.len()))
             .collapsible(false)
             .resizable(false)
@@ -4600,6 +5270,9 @@ impl GameVaultApp {
         let mut start_install = false;
         let mut skip_version = false;
         let installing = self.is_installing_update;
+        if draw_modal_backdrop(ctx, "update_backdrop") && !installing {
+            keep_open = false;
+        }
 
         egui::Window::new(format!("Update Available — v{}", upd.version))
             .collapsible(false)
@@ -4746,6 +5419,9 @@ impl GameVaultApp {
         let mut respin = false;
         let mut play_game = None;
         let mut view_game = None;
+        if draw_modal_backdrop(ctx, "random_backdrop") {
+            keep = false;
+        }
 
         egui::Window::new("Surprise Me!")
             .collapsible(false)
