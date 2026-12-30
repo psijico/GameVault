@@ -15,9 +15,28 @@ A fast, lightweight, **pure native Rust** desktop game library & launcher for Wi
 ### Game Details & Screenshots Gallery
 ![GameVault Game Details](docs/screenshots/details.png)
 
-## Download
+## Download & Install
 
+### Direct Download (Recommended)
 Grab the latest standalone portable Windows executable from the [Releases page](https://github.com/psijico/GameVault/releases/latest) (`GameVault-v1.1.3-Windows-x64.exe`). No installer or extra runtime required.
+
+### Scoop
+```powershell
+scoop install https://raw.githubusercontent.com/psijico/GameVault/main/packaging/scoop/gamevault.json
+```
+
+### winget
+Schema-validated `winget` manifests are included in [`packaging/winget/psijico.GameVault/`](packaging/winget/psijico.GameVault/) for local installation (`winget install --manifest ...`) or submission to `microsoft/winget-pkgs`.
+
+### Windows SmartScreen & Security Verification
+Because GameVault is a free, open-source indie project without a paid Authenticode code-signing certificate, Windows Defender SmartScreen may display *"Windows protected your PC"* on first launch.
+
+- Click **More info → Run anyway** to launch the downloaded executable.
+- You can verify the binary's **SHA-256 checksum** against the hash published on each [GitHub Release](https://github.com/psijico/GameVault/releases/latest):
+  ```powershell
+  Get-FileHash .\GameVault-v1.1.3-Windows-x64.exe -Algorithm SHA256
+  ```
+- Prefer to compile it yourself? See [Building from Source](#building-from-source) below (`cargo build --release`).
 
 ## Features
 
