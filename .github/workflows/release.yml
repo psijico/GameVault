@@ -1,0 +1,82 @@
+name: Release Windows Binary
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag (e.g. v1.2.1); defaults to Cargo.toml version'
+        required: false
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install stable Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo dependencies and build artifacts
+        uses: Swatinem/rust-cache@v2
+
+      - name: Resolve release tag and asset name
+        shell: pwsh
+        run: |
+          if ('${{ github.event_name }}' -eq 'push') {
+            $tag = $env:GITHUB_REF_NAME
+          } elseif ('${{ inputs.tag }}'.Trim().Length -gt 0) {
+            $rawTag = '${{ inputs.tag }}'.Trim()
+            $tag = if ($rawTag.StartsWith('v')) { $rawTag } else { "v$rawTag" }
+          } else {
+            $cargoToml = Get-Content -Path 'Cargo.toml' -Raw
+            if ($cargoToml -match '(?m)^version\s*=\s*"([^"]+)"') {
+              $tag = "v$($Matches[1])"
+            } else {
+              throw 'Could not determine version from Cargo.toml'
+            }
+          }
+          $assetName = "GameVault-$tag-Windows-x64.exe"
+          "RELEASE_TAG=$tag" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "ASSET_NAME=$assetName" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          Write-Host "Resolved tag: $tag | Asset: $assetName"
+
+      - name: Build release binary and compute SHA-256
+        shell: pwsh
+        run: |
+          cargo build --release --locked
+          Copy-Item -Path 'target\release\gamevault-native.exe' -Destination $env:ASSET_NAME -Force
+          $hash = (Get-FileHash -Algorithm SHA256 -Path $env:ASSET_NAME).Hash.ToUpperInvariant()
+          "RELEASE_SHA256=$hash" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          $utf8NoBom = [System.Text.UTF8Encoding]::new($false)
+          [System.IO.File]::WriteAllText((Join-Path $PWD 'SHA256SUMS.txt'), "$hash  $($env:ASSET_NAME)`n", $utf8NoBom)
+          Write-Host "SHA-256 ($($env:ASSET_NAME)): $hash"
+
+      - name: Publish or update GitHub Release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $releaseExists = $false
+          gh release view $env:RELEASE_TAG 2>$null | Out-Null
+          if ($LASTEXITCODE -eq 0) {
+            $releaseExists = $true
+          }
+
+          if ($releaseExists) {
+            gh release upload $env:RELEASE_TAG $env:ASSET_NAME 'SHA256SUMS.txt' --clobber
+          } else {
+            $notes = "### Checksums`n`n``SHA-256 ($($env:ASSET_NAME)): $($env:RELEASE_SHA256)``"
+            gh release create $env:RELEASE_TAG $env:ASSET_NAME 'SHA256SUMS.txt' `
+              --title "GameVault $env:RELEASE_TAG" `
+              --generate-notes `
+              --notes $notes
+          }
