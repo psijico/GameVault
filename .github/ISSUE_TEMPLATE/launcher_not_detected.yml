@@ -1,0 +1,30 @@
+name: Launcher / emulator not detected
+description: A game, launcher, or emulator GameVault didn't find
+labels: ["scanner"]
+body:
+  - type: input
+    id: launcher
+    attributes:
+      label: Which launcher or emulator?
+      placeholder: "e.g. Battle.net, PCSX2, Epic"
+    validations:
+      required: true
+  - type: textarea
+    id: missing
+    attributes:
+      label: What is missing?
+      description: Game titles that should have been found, and where they are installed (drive/folder if you know it).
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: GameVault version
+      placeholder: "e.g. 1.2.0"
+    validations:
+      required: true
+  - type: textarea
+    id: extra
+    attributes:
+      label: Anything unusual about your setup?
+      description: Portable drive, custom install paths, multiple libraries, etc.

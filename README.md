@@ -1,78 +1,123 @@
 # GameVault
 
-![Rust](https://img.shields.io/badge/Rust-eframe%20%2F%20egui-orange?logo=rust)
+**Every installed game. One window. 12 MB.**
+
+GameVault finds the games already installed on your PC — Steam, Epic, GOG, Ubisoft Connect, Battle.net, EA App, Xbox / Microsoft Store, Riot, your own folders, and your emulators — and puts them in one fast, native library. No accounts. No plugins. No installer.
+
+[![Release](https://img.shields.io/github/v/release/psijico/GameVault?color=38bdf8)](https://github.com/psijico/GameVault/releases/latest)
 ![Platform](https://img.shields.io/badge/Platform-Windows%2010%2F11-0078D6?logo=windows)
 ![License](https://img.shields.io/badge/License-MIT-34d399)
-![Release](https://img.shields.io/github/v/release/psijico/GameVault?color=38bdf8)
+![Rust](https://img.shields.io/badge/Rust-eframe%20%2F%20egui-orange?logo=rust)
 
-A fast, lightweight, **pure native Rust** desktop game library & launcher for Windows (`eframe` / `egui`). No Electron, no WebView, no Node runtime—just a single **12 MB** executable.
+### [⬇ Download for Windows](https://github.com/psijico/GameVault/releases/latest)
 
-## Screenshots
+Single portable `.exe` · 12 MB · Windows 10/11 · No installer, no runtime, no sign-up
 
-### Library View
-![GameVault Library](docs/screenshots/library.png)
+![GameVault demo: auto-scan, browse PC and emulator games, game details](docs/screenshots/demo.gif)
 
-### Game Details & Screenshots Gallery
-![GameVault Game Details](docs/screenshots/details.png)
+![GameVault Library](docs/screenshots/library.jpg)
 
-## Download & Install
+## Why GameVault?
 
-### Direct Download (Recommended)
-Grab the latest standalone portable Windows executable from the [Releases page](https://github.com/psijico/GameVault/releases/latest) (`GameVault-v1.2.0-Windows-x64.exe`). No installer or extra runtime required.
+- **Zero setup.** It scans what's already installed on your drives. You don't log into anything or install per-store plugins.
+- **PC games and emulators together.** Switch, 3DS, DS, Wii, PS2, PS3, PSP, Xbox and more sit in the same grid as your Steam library, with proper box art.
+- **Native and tiny.** Pure Rust (`eframe`/`egui`). No Electron, no WebView, no Node — one 12 MB executable you can run from a USB stick.
+- **Private by design.** No account, no telemetry. Your library, notes and playtime stay on your PC (see [Privacy](#privacy)).
 
-### Scoop
+## Features
+
+**Find everything**
+- Auto-scan: Steam, Epic Games, GOG Galaxy, Ubisoft Connect, Battle.net, EA App, Xbox / Microsoft Store, Riot Games, custom folders, emulators/ROMs
+- Cover art, ratings and reviews (Steam, Metacritic, Nintendo eShop, Lutris/IGDB, GOG) with disk-cached thumbnails and a virtualized grid
+
+**Launch anything**
+- One Play button per game, per-game launch arguments, favorites, collections, hide/unhide, notes
+- Xbox/XInput controller navigation, system-tray quick-launch, "Surprise Me" random picker
+
+**Know your library**
+- Playtime tracking and a Gaming Wrapped dashboard: most played, top-rated, launcher breakdown
+- "Can my PC run it?" — reads your CPU/GPU/RAM/display and compares against Steam requirements
+- Storage & cleanup: per-drive folder sizes, open-folder and uninstall actions
+- Screenshot gallery, quick links to Steam / PCGamingWiki / IGDB / HowLongToBeat
+- 5 accent themes, UI scaling 90–130%, library export/import, portable mode, self-updater with SHA-256 verification
+
+![GameVault Game Details](docs/screenshots/details.jpg)
+
+![Emulators and ROMs in GameVault](docs/screenshots/emulators.jpg)
+
+![GameVault Stats and Gaming Wrapped](docs/screenshots/wrapped.jpg)
+
+## How it compares
+
+| | GameVault | Playnite | GOG Galaxy |
+|---|---|---|---|
+| Setup | Scan and play | Library plugins per store | Account integrations |
+| Emulators + PC in one grid | Yes, built in | Yes, via configuration | No |
+| Size / install | 12 MB single portable exe | Installer + plugin ecosystem | Full client install |
+| Accounts required | None | None | GOG account |
+| Themes / extensions | 5 built-in themes | Large theme + extension library | Limited |
+| Maturity | New, actively developed | Established, huge community | Established |
+
+Playnite is the more powerful, customizable tool. GameVault is for people who want their whole library in one window in under a minute, in a single small file.
+
+## Download & install
+
+**Direct download (recommended):** grab the latest `GameVault-*-Windows-x64.exe` from the [Releases page](https://github.com/psijico/GameVault/releases/latest) and run it. That's it.
+
+**Scoop:**
 ```powershell
 scoop install https://raw.githubusercontent.com/psijico/GameVault/main/packaging/scoop/gamevault.json
 ```
 
-### winget
-Schema-validated `winget` manifests are included in [`packaging/winget/psijico.GameVault/`](packaging/winget/psijico.GameVault/) for local installation (`winget install --manifest ...`) or submission to `microsoft/winget-pkgs`.
+**winget:** submission in review — this section will be updated when it merges.
 
-### Windows SmartScreen & Security Verification
-Because GameVault is a free, open-source indie project without a paid Authenticode code-signing certificate, Windows Defender SmartScreen may display *"Windows protected your PC"* on first launch.
+> **Windows SmartScreen:** GameVault is a free open-source project without a paid code-signing certificate, so Windows may show *"Windows protected your PC"* on first launch. Click **More info → Run anyway**. You can verify the download against the SHA-256 hash published on each release:
+> ```powershell
+> Get-FileHash .\GameVault-*-Windows-x64.exe -Algorithm SHA256
+> ```
+> Or build it yourself from source (below).
 
-- Click **More info → Run anyway** to launch the downloaded executable.
-- You can verify the binary's **SHA-256 checksum** against the hash published on each [GitHub Release](https://github.com/psijico/GameVault/releases/latest):
-  ```powershell
-  Get-FileHash .\GameVault-v1.2.0-Windows-x64.exe -Algorithm SHA256
-  ```
-- Prefer to compile it yourself? See [Building from Source](#building-from-source) below (`cargo build --release`).
+## Privacy
 
-## Features
+- No account, no sign-in, no telemetry or analytics.
+- Your library, settings, notes and playtime are stored locally: `%APPDATA%\gamevault-native\config\`, or next to the exe in Portable Mode.
+- Network requests are only for cover art / ratings / reviews (Steam, Nintendo, Lutris, GOG) and update checks (GitHub).
 
-- **Multi-Launcher Auto-Scan**: Automatically discovers installed games across Steam, EA App, Ubisoft Connect, Epic Games, GOG Galaxy, Battle.net, Xbox / Microsoft Store, Riot Games, custom PC folders, and Emulators / ROMs (Switch, 3DS, DS, Wii, PS2, PS3, PSP, Xbox, Xbox 360 Recomp, etc.).
-- **Cover Art, Ratings & Reviews**: Concurrent metadata fetching with Steam `IStoreBrowseService` batch artwork, `IUserReviewsService` community reviews, Metacritic scores, Nintendo eShop (accent-normalized), Lutris/IGDB slug lookup, and GOG fallback.
-- **Aspect-Aware Dark-Glass Covers**: Native 2:3 posters stay full-bleed while square, 3DS, tall, and 3:4 box art is composited uncut over a softly blurred ambient backdrop.
-- **Disk-Cached Thumbnails & Virtualized Grid**: Resized `360×540` JPEG covers and screenshot thumbnails cached locally for instant repeat loads and smooth scrolling.
-- **Can My PC Run It? & My PC Specs**: Reads CPU, GPU (including VRAM), RAM, display refresh rate, motherboard, and drive space natively from Windows and compares against Steam PC requirements.
-- **Screenshots Gallery & Lightbox**: Browse cached game screenshots in full screen with keyboard navigation (`←` / `→` / `Esc`).
-- **Quick External Links**: One-click links to Steam Store, PCGamingWiki, IGDB, and HowLongToBeat.
-- **Launch Options, Notes & Organization**: Per-game launch arguments (including `steam://run/<id>//<args>`), personal notes, favorites, custom collections, hide/unhide games, card right-click menu, and "Surprise Me" random picker.
-- **System Tray & Quick-Launch**: Optional minimize-to-tray with a dynamic right-click menu listing your most recent and favorite games.
-- **Theme & UI Scale**: 5 accent color themes plus automatic or manual UI scaling (`90%–130%`).
-- **Backup, Portable Mode & Auto-Updater**: Library JSON export/import, optional **Portable Mode**, and a built-in GitHub self-updater with SHA-256 verification and automatic in-place restart.
-- **Gamepad / Controller Navigation (XInput)**: Browse your library, switch views (`LB`/`RB`), open details (`A`), quick-launch (`X`), trigger Surprise Me (`Y`), and go back (`B`) with an Xbox/XInput controller.
-- **Playtime Stats & Gaming Wrapped Dashboard**: Track total playtime, library footprint, average rating, collection progress, launcher breakdown charts, most played titles, top-rated gems, and recent play sessions.
-- **Storage & Cleanup**: Indexed folder sizes per drive with one-click Open Folder and Uninstall actions.
+## FAQ
 
-## Portable Mode
+**Does GameVault replace Steam/Epic/etc.?**
+No. It finds your installed games and launches them through their own launchers.
 
-By default, GameVault stores its library, settings, and caches in `%APPDATA%\gamevault-native\config\`.
+**Do I need to log into my launchers inside GameVault?**
+No. It reads what's installed on your PC.
 
-To run in **Portable Mode** (storing all data inside `gamevault-data\` next to `gamevault-native.exe`):
-1. Open **Settings** and click **Enable Portable Mode**, or
-2. Create an empty file named `portable.txt` next to `gamevault-native.exe`.
+**Does it download games or ROMs?**
+No. It only launches games and ROMs you already have, in the emulators you already use.
 
-## Keyboard Shortcuts
+**How do I uninstall?**
+Delete the exe and the data folder above. Nothing else is installed.
+
+**Mac / Linux?**
+Windows 10/11 only for now.
+
+## Portable mode
+
+Settings → **Enable Portable Mode**, or create an empty `portable.txt` next to the exe. All data then lives in `gamevault-data\` beside it.
+
+## Keyboard shortcuts
 
 | Shortcut | Action |
-| :--- | :--- |
+|---|---|
 | `Ctrl + K` | Focus library search |
 | `Esc` | Close modal / lightbox / return to library |
-| `←` / `→` | Navigate screenshots in lightbox |
-| `Ctrl +` / `Ctrl -` / `Ctrl 0` | Manual UI zoom |
+| `←` / `→` | Navigate screenshots |
+| `Ctrl +` / `Ctrl -` / `Ctrl 0` | UI zoom |
 
-## Building from Source
+## Feedback & support
+
+Found a launcher or emulator GameVault didn't detect? That's the most useful bug report there is — [open an issue](https://github.com/psijico/GameVault/issues). Feature requests welcome too.
+
+## Building from source
 
 Requires Windows 10/11, [Rust](https://rustup.rs/), and Visual Studio C++ Build Tools.
 
@@ -82,14 +127,6 @@ cd GameVault
 cargo build --release
 ```
 
-The standalone executable will be generated at `target\release\gamevault-native.exe`.
-
-To run a quick CLI self-check (scanner + hardware specs + API checks):
-
-```powershell
-.\target\release\gamevault-native.exe --verify
-```
-
 ## License
 
-MIT License — see [LICENSE](LICENSE).
+MIT — see [LICENSE](LICENSE). GameVault is not affiliated with Valve, Epic, GOG, Ubisoft, EA, Riot, Microsoft, Nintendo, or any emulator project. All game artwork belongs to its respective owners.
