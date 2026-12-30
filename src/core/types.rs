@@ -419,6 +419,12 @@ pub struct AppSettings {
     pub ui_scale: f32,
     #[serde(default)]
     pub minimize_to_tray: bool,
+    #[serde(default = "default_true")]
+    pub check_updates_on_startup: bool,
+}
+
+fn default_true() -> bool {
+    true
 }
 
 pub fn default_collections() -> Vec<String> {
@@ -445,6 +451,7 @@ impl Default for AppSettings {
             accent_theme: AccentTheme::Sky,
             ui_scale: 0.0,
             minimize_to_tray: false,
+            check_updates_on_startup: true,
         }
     }
 }

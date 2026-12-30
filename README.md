@@ -17,7 +17,7 @@ A fast, lightweight, **pure native Rust** desktop game library & launcher for Wi
 
 ## Download
 
-Grab the latest standalone portable Windows executable from the [Releases page](https://github.com/psijico/GameVault/releases/latest) (`GameVault-v1.0.0-Windows-x64.exe`). No installer or extra runtime required.
+Grab the latest standalone portable Windows executable from the [Releases page](https://github.com/psijico/GameVault/releases/latest) (`GameVault-v1.1.0-Windows-x64.exe`). No installer or extra runtime required.
 
 ## Features
 
@@ -30,7 +30,8 @@ Grab the latest standalone portable Windows executable from the [Releases page](
 - **Quick External Links**: One-click links to Steam Store, PCGamingWiki, IGDB, and HowLongToBeat.
 - **Launch Options, Notes & Organization**: Per-game launch arguments (including `steam://run/<id>//<args>`), personal notes, favorites, custom collections, hide/unhide games, card right-click menu, and "Surprise Me" random picker.
 - **System Tray & Quick-Launch**: Optional minimize-to-tray with a dynamic right-click menu listing your most recent and favorite games.
-- **Theme, UI Scale & Backup**: 5 accent color themes, automatic or manual UI scaling, library JSON export/import, and optional **Portable Mode**.
+- **Theme & UI Scale**: 5 accent color themes plus automatic or manual UI scaling (`90%–130%`).
+- **Backup, Portable Mode & Auto-Updater**: Library JSON export/import, optional **Portable Mode**, and a built-in GitHub self-updater with SHA-256 verification and automatic in-place restart.
 - **Storage & Cleanup**: Indexed folder sizes per drive with one-click Open Folder and Uninstall actions.
 
 ## Portable Mode

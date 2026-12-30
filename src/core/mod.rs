@@ -6,3 +6,4 @@ pub mod scanners;
 pub mod storage;
 pub mod system_info;
 pub mod types;
+pub mod updater;

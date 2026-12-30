@@ -36,6 +36,10 @@ use crate::core::types::{
     format_bytes, format_number, now_ms, AccentTheme, AppSettings, CatalogSearchResult, GameEntry,
     GameMetadata, LauncherId, MetadataSource, PlaySession, ReviewFilter, ScanProgress, SystemSpecs,
 };
+use crate::core::updater::{
+    check_for_update, check_for_update_against, cleanup_old_binary, download_and_install_update,
+    ReleaseUpdate, CURRENT_VERSION,
+};
 use crate::covers::CoverCache;
 use crate::tray::{TrayAction, TrayManager};
 
@@ -129,6 +133,13 @@ enum BgEvent {
     ScanFinished(String),
     CatalogResults(Vec<CatalogSearchResult>),
     SizesDone(usize),
+    UpdateCheckDone {
+        update: Option<ReleaseUpdate>,
+        manual: bool,
+        error: Option<String>,
+    },
+    UpdateDownloadProgress(u64, u64),
+    UpdateInstallDone(Result<(), String>),
     Toast(String, bool),
 }
 
@@ -204,6 +215,12 @@ struct GameVaultApp {
     search_modal: Option<SearchModal>,
     settings_open: bool,
     random_picker: Option<RandomPicker>,
+    available_update: Option<ReleaseUpdate>,
+    update_modal_open: bool,
+    is_checking_update: bool,
+    is_installing_update: bool,
+    update_progress: Option<(u64, u64)>,
+    update_status_msg: Option<String>,
     toasts: Vec<Toast>,
     req_requested: HashSet<String>,
 }
@@ -278,12 +295,21 @@ impl GameVaultApp {
             search_modal: None,
             settings_open: false,
             random_picker: None,
+            available_update: None,
+            update_modal_open: false,
+            is_checking_update: false,
+            is_installing_update: false,
+            update_progress: None,
+            update_status_msg: None,
             toasts: Vec::new(),
             req_requested: HashSet::new(),
         };
 
         app.recompute_view_cache();
         app.spawn_refresh_specs();
+        if app.settings.check_updates_on_startup {
+            app.spawn_check_updates(false);
+        }
         if app.games.is_empty() {
             app.spawn_scan();
         } else if app.games.iter().any(|g| {
@@ -297,6 +323,59 @@ impl GameVaultApp {
 
     fn accent(&self) -> Color32 {
         rgb_arr(self.settings.accent_theme.rgb())
+    }
+
+    fn spawn_check_updates(&mut self, manual: bool) {
+        if self.is_checking_update || self.is_installing_update {
+            return;
+        }
+        self.is_checking_update = true;
+        if manual {
+            self.update_status_msg = Some("Checking GitHub for updates...".to_string());
+        }
+        let tx = self.tx.clone();
+        let ctx = self.egui_ctx.clone();
+        self.rt.spawn(async move {
+            match check_for_update().await {
+                Ok(update) => {
+                    let _ = tx.send(BgEvent::UpdateCheckDone {
+                        update,
+                        manual,
+                        error: None,
+                    });
+                }
+                Err(err) => {
+                    let _ = tx.send(BgEvent::UpdateCheckDone {
+                        update: None,
+                        manual,
+                        error: Some(err),
+                    });
+                }
+            }
+            ctx.request_repaint();
+        });
+    }
+
+    fn spawn_install_update(&mut self, update: ReleaseUpdate) {
+        if self.is_installing_update {
+            return;
+        }
+        self.is_installing_update = true;
+        self.update_progress = Some((0, update.asset_size));
+        self.update_status_msg = Some("Downloading update...".to_string());
+        let tx = self.tx.clone();
+        let ctx = self.egui_ctx.clone();
+        self.rt.spawn(async move {
+            let tx_p = tx.clone();
+            let ctx_p = ctx.clone();
+            let res = download_and_install_update(&update, move |done, total| {
+                let _ = tx_p.send(BgEvent::UpdateDownloadProgress(done, total));
+                ctx_p.request_repaint();
+            })
+            .await;
+            let _ = tx.send(BgEvent::UpdateInstallDone(res));
+            ctx.request_repaint();
+        });
     }
 
     fn save_library_async(&self) {
@@ -899,6 +978,57 @@ impl GameVaultApp {
                         false,
                     );
                 }
+                BgEvent::UpdateCheckDone {
+                    update,
+                    manual,
+                    error,
+                } => {
+                    self.is_checking_update = false;
+                    if let Some(err) = error {
+                        self.update_status_msg = Some(err.clone());
+                        if manual {
+                            self.push_toast(err, true);
+                        }
+                    } else if let Some(u) = update {
+                        self.update_status_msg = Some(format!("Update v{} available!", u.version));
+                        let toast = format!("Update v{} is available!", u.version);
+                        self.available_update = Some(u);
+                        if manual {
+                            self.update_modal_open = true;
+                        } else {
+                            self.push_toast(toast, false);
+                        }
+                    } else {
+                        self.available_update = None;
+                        self.update_status_msg =
+                            Some(format!("Up to date (v{CURRENT_VERSION})"));
+                        if manual {
+                            self.push_toast(
+                                format!("You're on the latest version (v{CURRENT_VERSION})"),
+                                false,
+                            );
+                        }
+                    }
+                }
+                BgEvent::UpdateDownloadProgress(done, total) => {
+                    self.update_progress = Some((done, total));
+                }
+                BgEvent::UpdateInstallDone(res) => {
+                    self.is_installing_update = false;
+                    match res {
+                        Ok(()) => {
+                            self.update_status_msg = Some("Installing & restarting...".to_string());
+                            self.quitting = true;
+                            self.egui_ctx
+                                .send_viewport_cmd(egui::ViewportCommand::Close);
+                        }
+                        Err(err) => {
+                            self.update_progress = None;
+                            self.update_status_msg = Some(err.clone());
+                            self.push_toast(err, true);
+                        }
+                    }
+                }
                 BgEvent::Toast(t, err) => self.push_toast(t, err),
             }
         }
@@ -1343,6 +1473,8 @@ impl eframe::App for GameVaultApp {
         if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
             if self.lightbox.is_some() {
                 self.lightbox = None;
+            } else if self.update_modal_open && !self.is_installing_update {
+                self.update_modal_open = false;
             } else if self.search_modal.is_some() {
                 self.search_modal = None;
             } else if self.settings_open {
@@ -1481,6 +1613,25 @@ impl eframe::App for GameVaultApp {
                             .clicked()
                         {
                             self.spawn_scan();
+                        }
+                        if let Some(ref upd) = self.available_update {
+                            if ui
+                                .add(
+                                    egui::Button::new(
+                                        RichText::new(format!("Update v{}", upd.version))
+                                            .size(12.5)
+                                            .strong()
+                                            .color(ACCENT_EMERALD),
+                                    )
+                                    .fill(rgba(52, 211, 153, 30))
+                                    .stroke(Stroke::new(1.0_f32, rgba(52, 211, 153, 120)))
+                                    .corner_radius(CornerRadius::same(8)),
+                                )
+                                .on_hover_text("Click to view & install latest GitHub release")
+                                .clicked()
+                            {
+                                self.update_modal_open = true;
+                            }
                         }
                     });
                 });
@@ -1828,6 +1979,7 @@ impl eframe::App for GameVaultApp {
         self.render_settings_modal(ctx);
         self.render_random_picker(ctx);
         self.render_lightbox(ctx);
+        self.render_update_modal(ctx);
 
         // Toasts
         if !self.toasts.is_empty() {
@@ -4003,6 +4155,7 @@ impl GameVaultApp {
         let mut import_backup = false;
         let mut open_data_dir = false;
         let mut toggle_portable = false;
+        let mut check_updates = false;
         let accent = self.accent();
 
         egui::Window::new("Settings")
@@ -4221,10 +4374,72 @@ impl GameVaultApp {
                                 clear_cache = true;
                             }
                         });
+                        ui.add_space(8.0);
+                        ui.separator();
+                        ui.add_space(8.0);
+
+                        // Updates
+                        ui.label(
+                            RichText::new("UPDATES")
+                                .size(11.0)
+                                .strong()
+                                .color(TEXT_MUTED),
+                        );
+                        ui.label(
+                            RichText::new(format!("Installed version: v{CURRENT_VERSION}"))
+                                .size(12.0)
+                                .color(TEXT_SECONDARY),
+                        );
+                        if ui
+                            .checkbox(
+                                &mut self.settings.check_updates_on_startup,
+                                "Check for updates automatically on startup",
+                            )
+                            .changed()
+                        {
+                            changed = true;
+                        }
+                        ui.horizontal_wrapped(|ui| {
+                            if ui
+                                .add_enabled(
+                                    !self.is_checking_update && !self.is_installing_update,
+                                    egui::Button::new(if self.is_checking_update {
+                                        "Checking..."
+                                    } else {
+                                        "Check for Updates"
+                                    }),
+                                )
+                                .clicked()
+                            {
+                                check_updates = true;
+                            }
+                            if let Some(ref upd) = self.available_update {
+                                if ui
+                                    .add(
+                                        egui::Button::new(
+                                            RichText::new(format!("Install v{}", upd.version))
+                                                .color(BG_DARK)
+                                                .strong(),
+                                        )
+                                        .fill(ACCENT_EMERALD)
+                                        .stroke(Stroke::NONE),
+                                    )
+                                    .clicked()
+                                {
+                                    self.update_modal_open = true;
+                                }
+                            }
+                            if let Some(ref msg) = self.update_status_msg {
+                                ui.label(RichText::new(msg).size(11.5).color(TEXT_MUTED));
+                            }
+                        });
                     });
             });
 
         self.settings_open = open;
+        if check_updates {
+            self.spawn_check_updates(true);
+        }
         if changed {
             self.storage.save_settings(&self.settings);
         }
@@ -4374,6 +4589,145 @@ impl GameVaultApp {
 
         if keep {
             self.lightbox = Some((shots, idx));
+        }
+    }
+
+    fn render_update_modal(&mut self, ctx: &egui::Context) {
+        if !self.update_modal_open {
+            return;
+        }
+        let Some(upd) = self.available_update.clone() else {
+            self.update_modal_open = false;
+            return;
+        };
+
+        let mut keep_open = true;
+        let mut start_install = false;
+        let installing = self.is_installing_update;
+
+        egui::Window::new(format!("Update Available — v{}", upd.version))
+            .collapsible(false)
+            .resizable(false)
+            .fixed_size(Vec2::new(540.0, 420.0))
+            .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
+            .show(ctx, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label(
+                        RichText::new(format!("Current: v{CURRENT_VERSION}"))
+                            .size(13.0)
+                            .color(TEXT_MUTED),
+                    );
+                    ui.label(RichText::new("->").color(TEXT_MUTED));
+                    ui.label(
+                        RichText::new(format!("Latest: v{}", upd.version))
+                            .size(13.5)
+                            .strong()
+                            .color(ACCENT_EMERALD),
+                    );
+                    if upd.asset_size > 0 {
+                        ui.label(
+                            RichText::new(format!("|  {}", format_bytes(upd.asset_size)))
+                                .size(12.0)
+                                .color(TEXT_MUTED),
+                        );
+                    }
+                });
+                if upd.sha256.is_some() {
+                    ui.label(
+                        RichText::new("SHA-256 checksum verification enabled")
+                            .size(11.5)
+                            .color(ACCENT_SKY),
+                    );
+                }
+                ui.add_space(6.0);
+                ui.separator();
+                ui.add_space(6.0);
+
+                ui.label(
+                    RichText::new("RELEASE NOTES")
+                        .size(10.5)
+                        .strong()
+                        .color(TEXT_MUTED),
+                );
+                ScrollArea::vertical()
+                    .id_salt("update_notes_scroll")
+                    .max_height(240.0)
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        let body = if upd.notes.trim().is_empty() {
+                            "No release notes provided."
+                        } else {
+                            upd.notes.trim()
+                        };
+                        ui.label(RichText::new(body).size(12.5).color(TEXT_SECONDARY));
+                    });
+
+                ui.add_space(10.0);
+                if installing {
+                    let (done, total) = self.update_progress.unwrap_or((0, upd.asset_size));
+                    let frac = if total > 0 {
+                        (done as f32 / total as f32).clamp(0.0, 1.0)
+                    } else {
+                        0.0
+                    };
+                    let lbl = if total > 0 && done >= total {
+                        "Installing & restarting...".to_string()
+                    } else {
+                        format!(
+                            "Downloading {:.1} MB / {:.1} MB",
+                            done as f64 / (1024.0 * 1024.0),
+                            total as f64 / (1024.0 * 1024.0)
+                        )
+                    };
+                    ui.add(
+                        egui::ProgressBar::new(frac)
+                            .text(lbl)
+                            .desired_height(18.0)
+                            .corner_radius(CornerRadius::same(6)),
+                    );
+                } else {
+                    if let Some(ref msg) = self.update_status_msg {
+                        if msg.to_lowercase().contains("fail")
+                            || msg.to_lowercase().contains("error")
+                            || msg.to_lowercase().contains("mismatch")
+                        {
+                            ui.label(RichText::new(msg).size(11.5).color(ACCENT_ROSE));
+                            ui.add_space(4.0);
+                        }
+                    }
+                    ui.horizontal(|ui| {
+                        if ui
+                            .add(
+                                egui::Button::new(
+                                    RichText::new("  Download & Install  ")
+                                        .size(13.0)
+                                        .strong()
+                                        .color(BG_DARK),
+                                )
+                                .fill(ACCENT_EMERALD)
+                                .stroke(Stroke::NONE)
+                                .corner_radius(CornerRadius::same(8)),
+                            )
+                            .clicked()
+                        {
+                            start_install = true;
+                        }
+                        if ui.button("View on GitHub").clicked() {
+                            let _ = open_external(&upd.release_url);
+                        }
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if ui.button("Later").clicked() {
+                                keep_open = false;
+                            }
+                        });
+                    });
+                }
+            });
+
+        if start_install {
+            self.spawn_install_update(upd);
+        } else if !keep_open && !installing {
+            self.update_modal_open = false;
         }
     }
 
@@ -4676,11 +5030,23 @@ fn run_cli_verify() {
                 m.reviews.as_ref().map(|v| v.len()).unwrap_or(0)
             );
         }
+        match check_for_update_against("0.9.0").await {
+            Ok(Some(u)) => println!(
+                "UPDATER_CHECK: found={} asset={} size={} sha256={}",
+                u.tag,
+                u.asset_name,
+                u.asset_size,
+                u.sha256.is_some()
+            ),
+            Ok(None) => println!("UPDATER_CHECK: none"),
+            Err(e) => println!("UPDATER_CHECK_ERR: {e}"),
+        }
         let _ = std::fs::remove_dir_all(&storage.base_dir);
     });
 }
 
 fn main() -> eframe::Result<()> {
+    cleanup_old_binary();
     if std::env::args().any(|a| a == "--verify") {
         run_cli_verify();
         return Ok(());
