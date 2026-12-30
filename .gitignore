@@ -1,0 +1,7 @@
+/target/
+*.tmp.*
+*.log
+gamevault-data/
+portable.txt
+Thumbs.db
+.DS_Store
