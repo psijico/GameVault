@@ -5,13 +5,13 @@
 GameVault finds the games already installed on your PC — Steam, Epic, GOG, Ubisoft Connect, Battle.net, EA App, Xbox / Microsoft Store, Riot, your own folders, and your emulators — and puts them in one fast, native library. No accounts. No plugins. No installer.
 
 [![Release](https://img.shields.io/github/v/release/psijico/GameVault?color=38bdf8)](https://github.com/psijico/GameVault/releases/latest)
-![Platform](https://img.shields.io/badge/Platform-Windows%2010%2F11-0078D6?logo=windows)
+![Platform](https://img.shields.io/badge/Platform-Windows%2010%2F11%20%26%20Linux%20x64-0078D6?logo=windows)
 ![License](https://img.shields.io/badge/License-MIT-34d399)
 ![Rust](https://img.shields.io/badge/Rust-eframe%20%2F%20egui-orange?logo=rust)
 
-### [⬇ Download for Windows](https://github.com/psijico/GameVault/releases/latest)
+### [⬇ Download for Windows & Linux](https://github.com/psijico/GameVault/releases/latest)
 
-Single portable `.exe` · 12 MB · Windows 10/11 · No installer, no runtime, no sign-up
+Single portable binary · ~12 MB · Windows 10/11 & Linux x64 · No installer, no runtime, no sign-up
 
 ![GameVault demo: auto-scan, browse PC and emulator games, game details](docs/screenshots/demo.gif)
 
@@ -27,12 +27,13 @@ Single portable `.exe` · 12 MB · Windows 10/11 · No installer, no runtime, no
 ## Features
 
 **Find everything**
-- Auto-scan: Steam, Epic Games, GOG Galaxy, Ubisoft Connect, Battle.net, EA App, Xbox / Microsoft Store, Riot Games, custom folders, emulators/ROMs
+- Auto-scan (Windows): Steam, Epic Games, GOG Galaxy, Ubisoft Connect, Battle.net, EA App, Xbox / Microsoft Store, Riot Games, custom folders, emulators/ROMs
+- Auto-scan (Linux): Steam (Native, Flatpak, Snap), Heroic Games Launcher (Epic/GOG/Amazon/Sideloaded), Lutris, Bottles, custom folders/AppImages, emulators/ROMs
 - Cover art, ratings and reviews (Steam, Metacritic, Nintendo eShop, Lutris/IGDB, GOG) with disk-cached thumbnails and a virtualized grid
 
 **Launch anything**
 - One Play button per game, per-game launch arguments, favorites, collections, hide/unhide, notes
-- Xbox/XInput controller navigation, system-tray quick-launch, "Surprise Me" random picker
+- Controller navigation (Windows XInput & Linux `/dev/input/js*`), system-tray quick-launch (Windows), "Surprise Me" random picker
 
 **Know your library**
 - Playtime tracking and a Gaming Wrapped dashboard: most played, top-rated, launcher breakdown
@@ -62,9 +63,20 @@ Playnite is the more powerful, customizable tool. GameVault is for people who wa
 
 ## Download & install
 
-**Direct download (recommended):** grab the latest `GameVault-*-Windows-x64.exe` from the [Releases page](https://github.com/psijico/GameVault/releases/latest) and run it. That's it.
+**Windows — Direct download (recommended):** grab the latest `GameVault-*-Windows-x64.exe` from the [Releases page](https://github.com/psijico/GameVault/releases/latest) and run it. That's it.
 
-**Scoop:**
+**Linux x64 — Direct download:** grab `GameVault-*-Linux-x64` (or `GameVault-*-Linux-x64.tar.gz`) from the [Releases page](https://github.com/psijico/GameVault/releases/latest):
+```bash
+chmod +x GameVault-*-Linux-x64
+./GameVault-*-Linux-x64
+```
+Or extract the archive:
+```bash
+tar -xzf GameVault-*-Linux-x64.tar.gz
+./gamevault
+```
+
+**Scoop (Windows):**
 ```powershell
 scoop install https://raw.githubusercontent.com/psijico/GameVault/main/packaging/scoop/gamevault.json
 ```
@@ -80,7 +92,7 @@ scoop install https://raw.githubusercontent.com/psijico/GameVault/main/packaging
 ## Privacy
 
 - No account, no sign-in, no telemetry or analytics.
-- Your library, settings, notes and playtime are stored locally: `%APPDATA%\gamevault-native\config\`, or next to the exe in Portable Mode.
+- Your library, settings, notes and playtime are stored locally: `%APPDATA%\gamevault-native\config\` (Windows), `~/.config/gamevault-native/` (Linux), or next to the binary in Portable Mode.
 - Network requests are only for cover art / ratings / reviews (Steam, Nintendo, Lutris, GOG) and update checks (GitHub).
 
 ## FAQ
@@ -98,7 +110,7 @@ No. It only launches games and ROMs you already have, in the emulators you alrea
 Delete the exe and the data folder above. Nothing else is installed.
 
 **Mac / Linux?**
-Windows 10/11 only for now.
+Windows 10/11 and Linux x64 are supported natively. macOS is not supported yet.
 
 ## Portable mode
 
@@ -119,9 +131,20 @@ Found a launcher or emulator GameVault didn't detect? That's the most useful bug
 
 ## Building from source
 
-Requires Windows 10/11, [Rust](https://rustup.rs/), and Visual Studio C++ Build Tools.
+Requires [Rust](https://rustup.rs/).
 
+**Windows (10/11 + Visual Studio C++ Build Tools):**
 ```powershell
+git clone https://github.com/psijico/GameVault.git
+cd GameVault
+cargo build --release
+```
+
+**Linux (Ubuntu / Debian):**
+```bash
+sudo apt-get update && sudo apt-get install -y \
+  libgtk-3-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev \
+  libxkbcommon-dev libssl-dev libwayland-dev pkg-config
 git clone https://github.com/psijico/GameVault.git
 cd GameVault
 cargo build --release

@@ -35,9 +35,22 @@ impl Storage {
         directories::ProjectDirs::from("", "", app_folder_name)
             .map(|p| p.config_dir().to_path_buf())
             .unwrap_or_else(|| {
-                std::env::var_os("APPDATA")
-                    .map(|a| PathBuf::from(a).join(app_folder_name))
-                    .unwrap_or_else(|| PathBuf::from(format!(".{app_folder_name}")))
+                #[cfg(windows)]
+                {
+                    std::env::var_os("APPDATA")
+                        .map(|a| PathBuf::from(a).join(app_folder_name))
+                        .unwrap_or_else(|| PathBuf::from(format!(".{app_folder_name}")))
+                }
+                #[cfg(not(windows))]
+                {
+                    std::env::var_os("XDG_CONFIG_HOME")
+                        .map(|a| PathBuf::from(a).join(app_folder_name))
+                        .or_else(|| {
+                            std::env::var_os("HOME")
+                                .map(|h| PathBuf::from(h).join(".config").join(app_folder_name))
+                        })
+                        .unwrap_or_else(|| PathBuf::from(format!(".{app_folder_name}")))
+                }
             })
     }
 
@@ -200,10 +213,25 @@ impl Storage {
 
         if !settings.custom_folders_initialized && settings.custom_folders.is_empty() {
             let mut discovered = Vec::new();
-            for drive in get_available_drives() {
-                let candidate = Path::new(&drive).join("Games");
-                if candidate.is_dir() {
-                    discovered.push(candidate.to_string_lossy().to_string());
+            #[cfg(windows)]
+            {
+                for drive in get_available_drives() {
+                    let candidate = Path::new(&drive).join("Games");
+                    if candidate.is_dir() {
+                        discovered.push(candidate.to_string_lossy().to_string());
+                    }
+                }
+            }
+            #[cfg(not(windows))]
+            {
+                let _ = get_available_drives;
+                if let Some(home) = std::env::var_os("HOME").map(PathBuf::from) {
+                    for rel in ["Games", "ROMs", "Emulation/roms"] {
+                        let candidate = home.join(rel);
+                        if candidate.is_dir() {
+                            discovered.push(candidate.to_string_lossy().to_string());
+                        }
+                    }
                 }
             }
             settings.custom_folders = discovered;

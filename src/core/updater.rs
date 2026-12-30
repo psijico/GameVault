@@ -116,7 +116,25 @@ pub async fn check_for_update_against(current: &str) -> Result<Option<ReleaseUpd
             let name_ok = a
                 .get("name")
                 .and_then(|v| v.as_str())
-                .map(|n| n.to_lowercase().ends_with(".exe"))
+                .map(|n| {
+                    let low = n.to_lowercase();
+                    #[cfg(windows)]
+                    {
+                        low.ends_with(".exe")
+                    }
+                    #[cfg(not(windows))]
+                    {
+                        low.contains("linux")
+                            && low.contains("x64")
+                            && !low.ends_with(".tar.gz")
+                            && !low.ends_with(".zip")
+                            && !low.ends_with(".sha256")
+                            && !low.ends_with(".txt")
+                            && !low.ends_with(".exe")
+                            && !low.ends_with(".deb")
+                            && !low.ends_with(".appimage")
+                    }
+                })
                 .unwrap_or(false);
             let url_ok = a
                 .get("browser_download_url")
@@ -125,7 +143,13 @@ pub async fn check_for_update_against(current: &str) -> Result<Option<ReleaseUpd
                 .unwrap_or(false);
             name_ok && url_ok
         })
-        .ok_or_else(|| "No verified Windows .exe asset found in latest release".to_string())?;
+        .ok_or_else(|| {
+            if cfg!(windows) {
+                "No verified Windows .exe asset found in latest release".to_string()
+            } else {
+                "No verified Linux x64 binary asset found in latest release".to_string()
+            }
+        })?;
 
     let asset_name = asset
         .get("name")
@@ -237,14 +261,29 @@ where
         ));
     }
 
-    let mut magic = [0u8; 2];
-    let magic_ok = File::open(&tmp_exe)
-        .and_then(|mut f| f.read_exact(&mut magic))
-        .is_ok()
-        && magic == *b"MZ";
-    if !magic_ok {
-        let _ = fs::remove_file(&tmp_exe);
-        return Err("Downloaded file is not a valid Windows executable.".to_string());
+    #[cfg(windows)]
+    {
+        let mut magic = [0u8; 2];
+        let magic_ok = File::open(&tmp_exe)
+            .and_then(|mut f| f.read_exact(&mut magic))
+            .is_ok()
+            && magic == *b"MZ";
+        if !magic_ok {
+            let _ = fs::remove_file(&tmp_exe);
+            return Err("Downloaded file is not a valid Windows executable.".to_string());
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let mut magic = [0u8; 4];
+        let magic_ok = File::open(&tmp_exe)
+            .and_then(|mut f| f.read_exact(&mut magic))
+            .is_ok()
+            && magic == [0x7F, b'E', b'L', b'F'];
+        if !magic_ok {
+            let _ = fs::remove_file(&tmp_exe);
+            return Err("Downloaded file is not a valid Linux ELF executable.".to_string());
+        }
     }
 
     if let Some(ref expected) = update.sha256 {
@@ -256,7 +295,16 @@ where
         }
     }
 
-    // Atomic in-place swap on Windows (running exe can be renamed, not overwritten)
+    #[cfg(not(windows))]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if let Err(e) = fs::set_permissions(&tmp_exe, fs::Permissions::from_mode(0o755)) {
+            let _ = fs::remove_file(&tmp_exe);
+            return Err(format!("Failed to mark downloaded binary executable: {e}"));
+        }
+    }
+
+    // Atomic in-place swap (running binary can be renamed, not overwritten)
     if old_exe.exists() {
         let _ = fs::remove_file(&old_exe);
     }

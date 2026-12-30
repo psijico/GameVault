@@ -243,7 +243,7 @@ struct GameVaultApp {
 
 impl GameVaultApp {
     fn new(cc: &eframe::CreationContext<'_>) -> Self {
-        install_windows_fonts(&cc.egui_ctx);
+        install_system_fonts(&cc.egui_ctx);
         apply_dark_glass_theme(&cc.egui_ctx);
 
         let rt = tokio::runtime::Builder::new_multi_thread()
@@ -1355,28 +1355,57 @@ async fn enrich_worker(
     ctx.request_repaint();
 }
 
-fn install_windows_fonts(ctx: &egui::Context) {
+fn install_system_fonts(ctx: &egui::Context) {
     let mut fonts = FontDefinitions::default();
-    if let Ok(bytes) = std::fs::read(r"C:\Windows\Fonts\segoeui.ttf") {
-        fonts
-            .font_data
-            .insert("segoe_ui".to_owned(), Arc::new(FontData::from_owned(bytes)));
-        fonts
-            .families
-            .entry(FontFamily::Proportional)
-            .or_default()
-            .insert(0, "segoe_ui".to_owned());
+    #[cfg(windows)]
+    {
+        if let Ok(bytes) = std::fs::read(r"C:\Windows\Fonts\segoeui.ttf") {
+            fonts
+                .font_data
+                .insert("segoe_ui".to_owned(), Arc::new(FontData::from_owned(bytes)));
+            fonts
+                .families
+                .entry(FontFamily::Proportional)
+                .or_default()
+                .insert(0, "segoe_ui".to_owned());
+        }
+        if let Ok(bytes) = std::fs::read(r"C:\Windows\Fonts\seguisym.ttf") {
+            fonts.font_data.insert(
+                "segoe_sym".to_owned(),
+                Arc::new(FontData::from_owned(bytes)),
+            );
+            fonts
+                .families
+                .entry(FontFamily::Proportional)
+                .or_default()
+                .push("segoe_sym".to_owned());
+        }
     }
-    if let Ok(bytes) = std::fs::read(r"C:\Windows\Fonts\seguisym.ttf") {
-        fonts.font_data.insert(
-            "segoe_sym".to_owned(),
-            Arc::new(FontData::from_owned(bytes)),
-        );
-        fonts
-            .families
-            .entry(FontFamily::Proportional)
-            .or_default()
-            .push("segoe_sym".to_owned());
+    #[cfg(not(windows))]
+    {
+        let candidates = [
+            "/usr/share/fonts/truetype/inter/Inter-Regular.ttf",
+            "/usr/share/fonts/truetype/ubuntu/Ubuntu-R.ttf",
+            "/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf",
+            "/usr/share/fonts/noto/NotoSans-Regular.ttf",
+            "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+            "/usr/share/fonts/TTF/DejaVuSans.ttf",
+            "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
+            "/usr/share/fonts/liberation-sans/LiberationSans-Regular.ttf",
+        ];
+        for path in candidates {
+            if let Ok(bytes) = std::fs::read(path) {
+                fonts
+                    .font_data
+                    .insert("sys_sans".to_owned(), Arc::new(FontData::from_owned(bytes)));
+                fonts
+                    .families
+                    .entry(FontFamily::Proportional)
+                    .or_default()
+                    .insert(0, "sys_sans".to_owned());
+                break;
+            }
+        }
     }
     ctx.set_fonts(fonts);
 }
@@ -4912,13 +4941,18 @@ impl GameVaultApp {
                         }
                     });
             } else {
-                ui.label("Executable (.exe):");
+                ui.label(if cfg!(windows) {
+                    "Executable (.exe):"
+                } else {
+                    "Executable (binary / .AppImage / .sh):"
+                });
                 ui.horizontal(|ui| {
                     ui.add(egui::TextEdit::singleline(&mut modal.local_exe).desired_width(460.0));
                     if ui.button("Browse").clicked() {
-                        if let Some(p) = rfd::FileDialog::new()
-                            .add_filter("Executable", &["exe", "bat", "lnk"])
-                            .pick_file()
+                        let dialog = rfd::FileDialog::new();
+                        #[cfg(windows)]
+                        let dialog = dialog.add_filter("Executable", &["exe", "bat", "lnk"]);
+                        if let Some(p) = dialog.pick_file()
                         {
                             if modal.local_title.trim().is_empty() {
                                 if let Some(stem) = p.file_stem().and_then(|s| s.to_str()) {
@@ -5334,26 +5368,29 @@ impl GameVaultApp {
 
                                 ui.add_space(10.0);
 
-                                glass_card_sized(ui, card_w, 0.0, |ui| {
-                                    ui.label(
-                                        RichText::new("SYSTEM TRAY")
-                                            .size(10.5)
-                                            .strong()
-                                            .color(TEXT_MUTED),
-                                    );
-                                    ui.add_space(8.0);
-                                    if setting_toggle_row(
-                                        ui,
-                                        "Minimize to system tray on close",
-                                        "Keep GameVault running in the tray for Quick-Launch & playtime tracking",
-                                        &mut self.settings.minimize_to_tray,
-                                        accent,
-                                    ) {
-                                        changed = true;
-                                    }
-                                });
+                                #[cfg(windows)]
+                                {
+                                    glass_card_sized(ui, card_w, 0.0, |ui| {
+                                        ui.label(
+                                            RichText::new("SYSTEM TRAY")
+                                                .size(10.5)
+                                                .strong()
+                                                .color(TEXT_MUTED),
+                                        );
+                                        ui.add_space(8.0);
+                                        if setting_toggle_row(
+                                            ui,
+                                            "Minimize to system tray on close",
+                                            "Keep GameVault running in the tray for Quick-Launch & playtime tracking",
+                                            &mut self.settings.minimize_to_tray,
+                                            accent,
+                                        ) {
+                                            changed = true;
+                                        }
+                                    });
 
-                                ui.add_space(10.0);
+                                    ui.add_space(10.0);
+                                }
 
                                 glass_card_sized(ui, card_w, 0.0, |ui| {
                                     ui.label(
@@ -5372,9 +5409,11 @@ impl GameVaultApp {
                                                     .color(TEXT_PRIMARY),
                                             );
                                             ui.label(
-                                                RichText::new(
-                                                    "Add a GameVault shortcut to your Windows Desktop",
-                                                )
+                                                RichText::new(if cfg!(windows) {
+                                                    "Add a GameVault shortcut to your Windows Desktop"
+                                                } else {
+                                                    "Add GameVault to your application menu and Desktop"
+                                                })
                                                 .size(11.5)
                                                 .color(TEXT_MUTED),
                                             );
@@ -5411,7 +5450,7 @@ impl GameVaultApp {
                                     ui.add_space(8.0);
                                     let col_gap = 8.0_f32;
                                     let chip_w = ((ui.available_width() - col_gap) * 0.5).max(120.0);
-                                    for pair in LauncherId::ALL.chunks(2) {
+                                    for pair in LauncherId::platform_launchers().chunks(2) {
                                         ui.horizontal(|ui| {
                                             ui.spacing_mut().item_spacing.x = col_gap;
                                             for &l in pair {
@@ -5672,8 +5711,10 @@ impl GameVaultApp {
                                                 ui.label(
                                                     RichText::new(if self.storage.is_portable {
                                                         "Portable"
-                                                    } else {
+                                                    } else if cfg!(windows) {
                                                         "Standard (%APPDATA%)"
+                                                    } else {
+                                                        "Standard (~/.config)"
                                                     })
                                                     .size(10.5)
                                                     .strong()

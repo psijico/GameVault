@@ -5,6 +5,9 @@ use std::collections::HashMap;
 #[serde(rename_all = "lowercase")]
 pub enum LauncherId {
     Steam,
+    Heroic,
+    Lutris,
+    Bottles,
     Ea,
     Ubisoft,
     Epic,
@@ -17,8 +20,11 @@ pub enum LauncherId {
 }
 
 impl LauncherId {
-    pub const ALL: [LauncherId; 10] = [
+    pub const ALL: [LauncherId; 13] = [
         LauncherId::Steam,
+        LauncherId::Heroic,
+        LauncherId::Lutris,
+        LauncherId::Bottles,
         LauncherId::Ea,
         LauncherId::Ubisoft,
         LauncherId::Epic,
@@ -30,9 +36,43 @@ impl LauncherId {
         LauncherId::Custom,
     ];
 
+    pub fn platform_launchers() -> &'static [LauncherId] {
+        #[cfg(windows)]
+        {
+            &[
+                LauncherId::Steam,
+                LauncherId::Ea,
+                LauncherId::Ubisoft,
+                LauncherId::Epic,
+                LauncherId::Gog,
+                LauncherId::Battlenet,
+                LauncherId::Xbox,
+                LauncherId::Riot,
+                LauncherId::Emulator,
+                LauncherId::Custom,
+            ]
+        }
+        #[cfg(not(windows))]
+        {
+            &[
+                LauncherId::Steam,
+                LauncherId::Heroic,
+                LauncherId::Lutris,
+                LauncherId::Bottles,
+                LauncherId::Epic,
+                LauncherId::Gog,
+                LauncherId::Emulator,
+                LauncherId::Custom,
+            ]
+        }
+    }
+
     pub fn key(&self) -> &'static str {
         match self {
             LauncherId::Steam => "steam",
+            LauncherId::Heroic => "heroic",
+            LauncherId::Lutris => "lutris",
+            LauncherId::Bottles => "bottles",
             LauncherId::Ea => "ea",
             LauncherId::Ubisoft => "ubisoft",
             LauncherId::Epic => "epic",
@@ -48,6 +88,9 @@ impl LauncherId {
     pub fn label(&self) -> &'static str {
         match self {
             LauncherId::Steam => "Steam",
+            LauncherId::Heroic => "Heroic Launcher",
+            LauncherId::Lutris => "Lutris",
+            LauncherId::Bottles => "Bottles",
             LauncherId::Ea => "EA App",
             LauncherId::Ubisoft => "Ubisoft Connect",
             LauncherId::Epic => "Epic Games",
@@ -63,6 +106,9 @@ impl LauncherId {
     pub fn short_label(&self) -> &'static str {
         match self {
             LauncherId::Steam => "Steam",
+            LauncherId::Heroic => "Heroic",
+            LauncherId::Lutris => "Lutris",
+            LauncherId::Bottles => "Bottles",
             LauncherId::Ea => "EA",
             LauncherId::Ubisoft => "Ubisoft",
             LauncherId::Epic => "Epic",
@@ -78,6 +124,9 @@ impl LauncherId {
     pub fn color_rgb(&self) -> [u8; 3] {
         match self {
             LauncherId::Steam => [102, 192, 244],
+            LauncherId::Heroic => [34, 211, 238],
+            LauncherId::Lutris => [249, 115, 22],
+            LauncherId::Bottles => [236, 72, 153],
             LauncherId::Ea => [255, 71, 71],
             LauncherId::Ubisoft => [76, 154, 255],
             LauncherId::Epic => [228, 228, 231],

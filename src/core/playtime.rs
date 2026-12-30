@@ -20,12 +20,48 @@ const IGNORED_PROCS: &[&str] = &[
     "update.exe",
 ];
 
+fn is_trackable_binary(path: &Path, name_low: &str) -> bool {
+    if IGNORED_PROCS.contains(&name_low) {
+        return false;
+    }
+    if name_low.ends_with(".exe") {
+        return true;
+    }
+    #[cfg(not(windows))]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if name_low.ends_with(".x86_64")
+            || name_low.ends_with(".x86")
+            || name_low.ends_with(".appimage")
+        {
+            return true;
+        }
+        if name_low.contains(".so.")
+            || name_low.ends_with(".so")
+            || name_low.ends_with(".sh")
+            || name_low.ends_with(".py")
+            || name_low.ends_with(".txt")
+            || name_low.ends_with(".json")
+            || name_low.ends_with(".cfg")
+            || name_low.ends_with(".ini")
+        {
+            return false;
+        }
+        if let Ok(meta) = fs::metadata(path) {
+            return meta.is_file() && (meta.permissions().mode() & 0o111 != 0);
+        }
+    }
+    let _ = path;
+    false
+}
+
 fn collect_target_exes(game: &GameEntry) -> HashSet<String> {
     let mut names = HashSet::new();
     if let Some(exe) = &game.executable_path {
-        if let Some(base) = Path::new(exe).file_name().and_then(|f| f.to_str()) {
+        let p = Path::new(exe);
+        if let Some(base) = p.file_name().and_then(|f| f.to_str()) {
             let low = base.to_lowercase();
-            if low.ends_with(".exe") && !IGNORED_PROCS.contains(&low.as_str()) {
+            if is_trackable_binary(p, &low) {
                 names.insert(low);
             }
         }
@@ -48,7 +84,7 @@ fn collect_target_exes(game: &GameEntry) -> HashSet<String> {
                     {
                         stack.push((path, depth + 1));
                     }
-                } else if name.ends_with(".exe") && !IGNORED_PROCS.contains(&name.as_str()) {
+                } else if is_trackable_binary(&path, &name) {
                     names.insert(name);
                 }
             }
