@@ -2016,11 +2016,11 @@ impl eframe::App for GameVaultApp {
 
         // Left Sidebar
         egui::SidePanel::left("sidebar")
-            .exact_width(256.0)
+            .exact_width(248.0)
             .frame(
                 egui::Frame::new()
                     .fill(BG_SIDEBAR)
-                    .inner_margin(Margin::symmetric(10, 12))
+                    .inner_margin(Margin::symmetric(10, 8))
                     .stroke(Stroke::new(1.0_f32, BORDER_SUBTLE)),
             )
             .show(ctx, |ui| {
@@ -2032,14 +2032,14 @@ impl eframe::App for GameVaultApp {
                     .id_salt("sidebar_scroll")
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
-                        ui.spacing_mut().item_spacing.y = 3.0;
+                        ui.spacing_mut().item_spacing.y = 2.0;
                         ui.label(
                             RichText::new("LIBRARY")
-                                .size(11.0)
+                                .size(10.5)
                                 .strong()
                                 .color(TEXT_MUTED),
                         );
-                        ui.add_space(3.0);
+                        ui.add_space(2.0);
                         if sidebar_row(
                             ui,
                             self.scope == Scope::All,
@@ -2087,14 +2087,14 @@ impl eframe::App for GameVaultApp {
                             }
                         }
 
-                        ui.add_space(14.0);
+                        ui.add_space(8.0);
                         ui.label(
                             RichText::new("SYSTEM")
-                                .size(11.0)
+                                .size(10.5)
                                 .strong()
                                 .color(TEXT_MUTED),
                         );
-                        ui.add_space(3.0);
+                        ui.add_space(2.0);
                         if sidebar_row(
                             ui,
                             self.scope == Scope::Stats,
@@ -2127,11 +2127,11 @@ impl eframe::App for GameVaultApp {
                         }
 
                         // Collections
-                        ui.add_space(14.0);
+                        ui.add_space(8.0);
                         ui.horizontal(|ui| {
                             ui.label(
                                 RichText::new("COLLECTIONS")
-                                    .size(11.0)
+                                    .size(10.5)
                                     .strong()
                                     .color(TEXT_MUTED),
                             );
@@ -2146,7 +2146,7 @@ impl eframe::App for GameVaultApp {
                                             .fill(BTN_IDLE)
                                             .stroke(Stroke::new(1.0_f32, BORDER_SUBTLE))
                                             .corner_radius(CornerRadius::same(6))
-                                            .min_size(Vec2::new(22.0, 20.0)),
+                                            .min_size(Vec2::new(20.0, 18.0)),
                                         )
                                         .on_hover_text("New collection")
                                         .clicked()
@@ -2210,7 +2210,7 @@ impl eframe::App for GameVaultApp {
                                         .fill(Color32::TRANSPARENT)
                                         .stroke(Stroke::NONE)
                                         .corner_radius(CornerRadius::same(6))
-                                        .min_size(Vec2::new(22.0, 28.0)),
+                                        .min_size(Vec2::new(22.0, 27.0)),
                                     )
                                     .on_hover_text("Delete collection")
                                     .clicked()
@@ -2235,14 +2235,14 @@ impl eframe::App for GameVaultApp {
                         }
 
                         // Launchers
-                        ui.add_space(14.0);
+                        ui.add_space(8.0);
                         ui.label(
                             RichText::new("LAUNCHERS")
-                                .size(11.0)
+                                .size(10.5)
                                 .strong()
                                 .color(TEXT_MUTED),
                         );
-                        ui.add_space(3.0);
+                        ui.add_space(2.0);
                         for l in LauncherId::ALL {
                             let cnt = self
                                 .sidebar_counts
@@ -2263,14 +2263,14 @@ impl eframe::App for GameVaultApp {
                         }
 
                         // Ratings filter
-                        ui.add_space(14.0);
+                        ui.add_space(8.0);
                         ui.label(
                             RichText::new("RATINGS")
-                                .size(11.0)
+                                .size(10.5)
                                 .strong()
                                 .color(TEXT_MUTED),
                         );
-                        ui.add_space(3.0);
+                        ui.add_space(2.0);
                         for (rf, label, dot) in [
                             (RatingFilter::Plus90, "90%+ Top Rated", ACCENT_EMERALD),
                             (RatingFilter::Plus75, "75%+ Positive", ACCENT_SKY),
@@ -6412,7 +6412,7 @@ fn sidebar_row_sized(
     count: Option<usize>,
     dot: Color32,
 ) -> bool {
-    let (rect, resp) = ui.allocate_exact_size(Vec2::new(width.max(40.0), 33.0), egui::Sense::click());
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(width.max(40.0), 27.0), egui::Sense::click());
     if resp.hovered() {
         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
     }
@@ -6429,16 +6429,16 @@ fn sidebar_row_sized(
     } else {
         Stroke::NONE
     };
-    ui.painter().rect_filled(rect, CornerRadius::same(8), bg);
+    ui.painter().rect_filled(rect, CornerRadius::same(7), bg);
     if active {
         ui.painter()
-            .rect_stroke(rect, CornerRadius::same(8), border, StrokeKind::Inside);
+            .rect_stroke(rect, CornerRadius::same(7), border, StrokeKind::Inside);
     }
 
     // Crisp vector circle dot
     ui.painter().circle_filled(
         egui::pos2(rect.left() + 13.0, rect.center().y),
-        3.5,
+        3.2,
         if active {
             dot
         } else {
@@ -6450,16 +6450,16 @@ fn sidebar_row_sized(
     let mut text_max_w = rect.width() - 32.0;
     if let Some(c) = count {
         let c_txt = c.to_string();
-        let c_font = FontId::proportional(11.5);
+        let c_font = FontId::proportional(11.0);
         let c_galley = ui.painter().layout_no_wrap(c_txt.clone(), c_font.clone(), TEXT_MUTED);
-        let pill_w = (c_galley.size().x + 12.0).max(24.0);
+        let pill_w = (c_galley.size().x + 10.0).max(22.0);
         let pill_rect = Rect::from_min_size(
-            egui::pos2(rect.right() - pill_w - 6.0, rect.center().y - 10.0),
-            Vec2::new(pill_w, 20.0),
+            egui::pos2(rect.right() - pill_w - 6.0, rect.center().y - 9.0),
+            Vec2::new(pill_w, 18.0),
         );
         ui.painter().rect_filled(
             pill_rect,
-            CornerRadius::same(10),
+            CornerRadius::same(9),
             if active {
                 rgba(255, 255, 255, 22)
             } else {
@@ -6476,7 +6476,7 @@ fn sidebar_row_sized(
         text_max_w -= pill_w + 10.0;
     }
 
-    let l_font = FontId::proportional(13.5);
+    let l_font = FontId::proportional(13.0);
     let l_txt = truncate_to_width(ui.painter(), label, l_font.clone(), text_max_w.max(20.0));
     ui.painter().text(
         egui::pos2(rect.left() + 25.0, rect.center().y),

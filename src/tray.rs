@@ -1,3 +1,4 @@
+#[cfg_attr(not(windows), allow(dead_code))]
 pub enum TrayAction {
     ShowWindow,
     Launched(String),
