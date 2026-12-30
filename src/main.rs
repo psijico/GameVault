@@ -1653,10 +1653,17 @@ fn apply_dark_glass_theme(ctx: &egui::Context) {
     style.text_styles.insert(TextStyle::Monospace, FontId::monospace(12.5));
     style.text_styles.insert(TextStyle::Heading, FontId::proportional(22.0));
     style.spacing.scroll.floating = false;
-    style.spacing.scroll.bar_width = 12.0;
-    style.spacing.scroll.handle_min_length = 40.0;
-    style.spacing.scroll.bar_inner_margin = 4.0;
-    style.spacing.scroll.bar_outer_margin = 2.0;
+    style.spacing.scroll.bar_width = 7.0;
+    style.spacing.scroll.handle_min_length = 44.0;
+    style.spacing.scroll.bar_inner_margin = 5.0;
+    style.spacing.scroll.bar_outer_margin = 3.0;
+    style.spacing.scroll.foreground_color = false;
+    style.spacing.scroll.dormant_background_opacity = 0.0;
+    style.spacing.scroll.active_background_opacity = 0.25;
+    style.spacing.scroll.interact_background_opacity = 0.35;
+    style.spacing.scroll.dormant_handle_opacity = 0.38;
+    style.spacing.scroll.active_handle_opacity = 0.7;
+    style.spacing.scroll.interact_handle_opacity = 0.95;
     style.spacing.button_padding = Vec2::new(11.0, 6.0);
     style.spacing.item_spacing = Vec2::new(8.0, 6.0);
     ctx.set_style(style);
@@ -2338,34 +2345,54 @@ impl eframe::App for GameVaultApp {
 
                         // Collections
                         ui.add_space(8.0);
-                        ui.horizontal(|ui| {
-                            ui.label(
-                                RichText::new("COLLECTIONS")
-                                    .size(10.5)
-                                    .strong()
-                                    .color(TEXT_MUTED),
+                        {
+                            let (hrect, _) = ui.allocate_exact_size(
+                                Vec2::new(ui.available_width(), 20.0),
+                                egui::Sense::hover(),
                             );
-                            ui.with_layout(
-                                egui::Layout::right_to_left(egui::Align::Center),
-                                |ui| {
-                                    if ui
-                                        .add(
-                                            egui::Button::new(
-                                                RichText::new("+").size(12.0).color(ACCENT_SKY),
-                                            )
-                                            .fill(BTN_IDLE)
-                                            .stroke(Stroke::new(1.0_f32, BORDER_SUBTLE))
-                                            .corner_radius(CornerRadius::same(6))
-                                            .min_size(Vec2::new(20.0, 18.0)),
-                                        )
-                                        .on_hover_text("New collection")
-                                        .clicked()
-                                    {
-                                        self.show_new_collection = !self.show_new_collection;
-                                    }
-                                },
+                            ui.painter().text(
+                                egui::pos2(hrect.left(), hrect.center().y),
+                                egui::Align2::LEFT_CENTER,
+                                "COLLECTIONS",
+                                FontId::proportional(10.5),
+                                TEXT_MUTED,
                             );
-                        });
+                            let plus_rect = Rect::from_min_size(
+                                egui::pos2(hrect.right() - 22.0 - 6.0, hrect.center().y - 9.0),
+                                Vec2::new(22.0, 18.0),
+                            );
+                            let plus_resp = ui
+                                .interact(
+                                    plus_rect,
+                                    ui.id().with("new_collection_btn"),
+                                    egui::Sense::click(),
+                                )
+                                .on_hover_text("New collection");
+                            if plus_resp.hovered() {
+                                ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                            }
+                            ui.painter().rect_filled(
+                                plus_rect,
+                                CornerRadius::same(6),
+                                if plus_resp.hovered() { BTN_HOVER } else { BTN_IDLE },
+                            );
+                            ui.painter().rect_stroke(
+                                plus_rect,
+                                CornerRadius::same(6),
+                                Stroke::new(1.0_f32, BORDER_SUBTLE),
+                                StrokeKind::Inside,
+                            );
+                            ui.painter().text(
+                                plus_rect.center(),
+                                egui::Align2::CENTER_CENTER,
+                                "+",
+                                FontId::proportional(12.5),
+                                ACCENT_SKY,
+                            );
+                            if plus_resp.clicked() {
+                                self.show_new_collection = !self.show_new_collection;
+                            }
+                        }
                         if self.show_new_collection {
                             ui.add_space(4.0);
                             ui.horizontal(|ui| {
@@ -2403,31 +2430,16 @@ impl eframe::App for GameVaultApp {
                                 .copied()
                                 .unwrap_or(0);
                             let active = matches!(&self.scope, Scope::Collection(n) if n == &col);
-                            ui.horizontal(|ui| {
-                                ui.spacing_mut().item_spacing.x = 4.0;
-                                let row_w = ui.available_width() - 26.0;
-                                if sidebar_row_sized(ui, row_w, active, &col, Some(cnt), ACCENT_SKY)
-                                {
-                                    self.scope = Scope::Collection(col.clone());
-                                    self.selected_game_id = None;
-                                    self.view_dirty = true;
-                                }
-                                if ui
-                                    .add(
-                                        egui::Button::new(
-                                            RichText::new("x").size(10.5).color(TEXT_MUTED),
-                                        )
-                                        .fill(Color32::TRANSPARENT)
-                                        .stroke(Stroke::NONE)
-                                        .corner_radius(CornerRadius::same(6))
-                                        .min_size(Vec2::new(22.0, 27.0)),
-                                    )
-                                    .on_hover_text("Delete collection")
-                                    .clicked()
-                                {
-                                    del_col = Some(col);
-                                }
-                            });
+                            let (row_clicked, delete_clicked) =
+                                sidebar_collection_row(ui, active, &col, cnt, ACCENT_SKY);
+                            if row_clicked {
+                                self.scope = Scope::Collection(col.clone());
+                                self.selected_game_id = None;
+                                self.view_dirty = true;
+                            }
+                            if delete_clicked {
+                                del_col = Some(col);
+                            }
                         }
                         if let Some(d) = del_col {
                             self.settings.collections.retain(|c| c != &d);
@@ -6858,6 +6870,129 @@ impl GameVaultApp {
             self.random_picker = Some(rp);
         }
     }
+}
+
+fn sidebar_collection_row(
+    ui: &mut egui::Ui,
+    active: bool,
+    label: &str,
+    count: usize,
+    dot: Color32,
+) -> (bool, bool) {
+    let width = ui.available_width().max(40.0);
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(width, 27.0), egui::Sense::click());
+    let row_hovered = resp.hovered() || ui.rect_contains_pointer(rect);
+
+    let bg = if active {
+        rgba(255, 255, 255, 20)
+    } else if row_hovered {
+        rgba(255, 255, 255, 11)
+    } else {
+        Color32::TRANSPARENT
+    };
+    let border = if active {
+        Stroke::new(1.0_f32, rgba(dot.r(), dot.g(), dot.b(), 105))
+    } else {
+        Stroke::NONE
+    };
+    ui.painter().rect_filled(rect, CornerRadius::same(7), bg);
+    if active {
+        ui.painter()
+            .rect_stroke(rect, CornerRadius::same(7), border, StrokeKind::Inside);
+    }
+
+    // Crisp vector circle dot
+    ui.painter().circle_filled(
+        egui::pos2(rect.left() + 13.0, rect.center().y),
+        3.2,
+        if active {
+            dot
+        } else {
+            rgba(dot.r(), dot.g(), dot.b(), 200)
+        },
+    );
+
+    // Count pill on right (exact same column as sidebar_row)
+    let c_txt = count.to_string();
+    let c_font = FontId::proportional(11.0);
+    let c_galley = ui
+        .painter()
+        .layout_no_wrap(c_txt.clone(), c_font.clone(), TEXT_MUTED);
+    let pill_w = (c_galley.size().x + 10.0).max(22.0);
+    let pill_rect = Rect::from_min_size(
+        egui::pos2(rect.right() - pill_w - 6.0, rect.center().y - 9.0),
+        Vec2::new(pill_w, 18.0),
+    );
+    ui.painter().rect_filled(
+        pill_rect,
+        CornerRadius::same(9),
+        if active {
+            rgba(255, 255, 255, 22)
+        } else {
+            rgba(255, 255, 255, 12)
+        },
+    );
+    ui.painter().text(
+        pill_rect.center(),
+        egui::Align2::CENTER_CENTER,
+        c_txt,
+        c_font,
+        if active { TEXT_PRIMARY } else { TEXT_MUTED },
+    );
+
+    // Delete button inline left of pill (shown cleanly on row hover)
+    let x_rect = Rect::from_min_size(
+        egui::pos2(pill_rect.left() - 22.0, rect.center().y - 9.0),
+        Vec2::new(18.0, 18.0),
+    );
+    let x_resp = ui
+        .interact(
+            x_rect,
+            ui.id().with(("del_col", label)),
+            egui::Sense::click(),
+        )
+        .on_hover_text("Delete collection");
+    if row_hovered {
+        if x_resp.hovered() {
+            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+            ui.painter().rect_filled(
+                x_rect,
+                CornerRadius::same(6),
+                rgba(251, 113, 133, 36),
+            );
+        } else if resp.hovered() {
+            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+        }
+        ui.painter().text(
+            x_rect.center(),
+            egui::Align2::CENTER_CENTER,
+            "×",
+            FontId::proportional(13.0),
+            if x_resp.hovered() {
+                ACCENT_ROSE
+            } else {
+                TEXT_MUTED
+            },
+        );
+    }
+
+    // Label (reserve fixed room for delete x so text never jumps on hover)
+    let text_max_w = (rect.width() - 32.0 - pill_w - 10.0 - 24.0).max(20.0);
+    let l_font = FontId::proportional(13.0);
+    let l_txt = truncate_to_width(ui.painter(), label, l_font.clone(), text_max_w);
+    ui.painter().text(
+        egui::pos2(rect.left() + 25.0, rect.center().y),
+        egui::Align2::LEFT_CENTER,
+        l_txt,
+        l_font,
+        if active {
+            Color32::WHITE
+        } else {
+            TEXT_SECONDARY
+        },
+    );
+
+    (resp.clicked() && !x_resp.clicked(), x_resp.clicked())
 }
 
 fn sidebar_row(
