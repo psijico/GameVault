@@ -2375,7 +2375,7 @@ impl GameVaultApp {
                     .as_ref()
                     .map(|g| {
                         format!(
-                            "{}  {} VRAM",
+                            "{} · {} VRAM",
                             g.name.replace("(R)", "").replace("(TM)", "").trim(),
                             format_bytes(g.vram_bytes)
                         )
@@ -2394,73 +2394,146 @@ impl GameVaultApp {
                     .iter()
                     .map(|d| format!("{} {} free", d.drive, format_bytes(d.free_bytes)))
                     .collect::<Vec<_>>()
-                    .join("  |  ");
+                    .join(" · ");
                 let disp = specs
                     .display
                     .as_ref()
                     .map(|d| format!("{}x{} @ {}Hz", d.width, d.height, d.refresh_rate))
                     .unwrap_or_default();
 
+                const BANNER_ROW_H: f32 = 28.0;
+
                 egui::Frame::new()
                     .fill(BG_CARD)
                     .stroke(Stroke::new(1.0_f32, BORDER_SUBTLE))
                     .corner_radius(CornerRadius::same(11))
-                    .inner_margin(Margin::symmetric(14, 9))
+                    .inner_margin(Margin::symmetric(14, 7))
                     .show(ui, |ui| {
-                        ui.horizontal(|ui| {
-                            ui.label(
-                                RichText::new("MY PC")
-                                    .size(11.5)
-                                    .strong()
-                                    .color(ACCENT_EMERALD),
-                            );
-                            ui.label(RichText::new("|").color(rgba(255, 255, 255, 35)));
-                            ui.label(
-                                RichText::new(gpu_text)
-                                    .size(13.0)
-                                    .strong()
-                                    .color(TEXT_PRIMARY),
-                            );
-                            ui.label(RichText::new("|").color(rgba(255, 255, 255, 35)));
-                            ui.label(
-                                RichText::new(format!(
-                                    "{cpu_short}  |  {} RAM",
-                                    format_bytes(specs.ram.total_bytes)
-                                ))
-                                .size(12.5)
-                                .color(TEXT_MUTED),
-                            );
-                            if !disp.is_empty() {
-                                ui.label(RichText::new("|").color(rgba(255, 255, 255, 35)));
-                                ui.label(RichText::new(disp).size(12.5).color(TEXT_MUTED));
-                            }
-                            if !disk_summary.is_empty() {
-                                ui.label(RichText::new("|").color(rgba(255, 255, 255, 35)));
-                                ui.label(
-                                    RichText::new(disk_summary).size(12.5).color(ACCENT_SKY),
-                                );
-                            }
-                            ui.with_layout(
-                                egui::Layout::right_to_left(egui::Align::Center),
-                                |ui| {
-                                    if ui
-                                        .add(
-                                            egui::Button::new(
-                                                RichText::new("View Specs >")
-                                                    .size(12.5)
-                                                    .color(TEXT_SECONDARY),
-                                            )
-                                            .fill(BTN_IDLE)
-                                            .stroke(Stroke::new(1.0_f32, BORDER_SUBTLE))
-                                            .corner_radius(CornerRadius::same(7)),
+                        ui.set_width(ui.available_width());
+                        ui.allocate_ui_with_layout(
+                            Vec2::new(ui.available_width(), BANNER_ROW_H),
+                            egui::Layout::right_to_left(egui::Align::Center),
+                            |ui| {
+                                if ui
+                                    .add(
+                                        egui::Button::new(
+                                            RichText::new("View Specs >")
+                                                .size(12.5)
+                                                .color(TEXT_SECONDARY),
                                         )
-                                        .clicked()
-                                    {
-                                        self.scope = Scope::MyPc;
-                                    }
-                                },
-                            );
-                        });
+                                        .fill(BTN_IDLE)
+                                        .stroke(Stroke::new(1.0_f32, BORDER_SUBTLE))
+                                        .corner_radius(CornerRadius::same(7))
+                                        .min_size(Vec2::new(0.0, 26.0)),
+                                    )
+                                    .clicked()
+                                {
+                                    self.scope = Scope::MyPc;
+                                }
+                                ui.add_space(10.0);
+
+                                let left_w = ui.available_width().max(60.0);
+                                ui.allocate_ui_with_layout(
+                                    Vec2::new(left_w, BANNER_ROW_H),
+                                    egui::Layout::left_to_right(egui::Align::Center),
+                                    |ui| {
+                                        ui.set_clip_rect(ui.max_rect().intersect(ui.clip_rect()));
+                                        ui.spacing_mut().item_spacing.x = 6.0;
+
+                                        ui.add(
+                                            egui::Label::new(
+                                                RichText::new("MY PC")
+                                                    .size(11.5)
+                                                    .strong()
+                                                    .color(ACCENT_EMERALD),
+                                            )
+                                            .extend()
+                                            .selectable(false),
+                                        );
+                                        ui.add(
+                                            egui::Label::new(
+                                                RichText::new("|")
+                                                    .size(12.0)
+                                                    .color(rgba(255, 255, 255, 35)),
+                                            )
+                                            .extend()
+                                            .selectable(false),
+                                        );
+                                        ui.add(
+                                            egui::Label::new(
+                                                RichText::new(gpu_text)
+                                                    .size(12.5)
+                                                    .strong()
+                                                    .color(TEXT_PRIMARY),
+                                            )
+                                            .extend()
+                                            .selectable(false),
+                                        );
+                                        ui.add(
+                                            egui::Label::new(
+                                                RichText::new("|")
+                                                    .size(12.0)
+                                                    .color(rgba(255, 255, 255, 35)),
+                                            )
+                                            .extend()
+                                            .selectable(false),
+                                        );
+                                        ui.add(
+                                            egui::Label::new(
+                                                RichText::new(format!(
+                                                    "{cpu_short} · {} RAM",
+                                                    format_bytes(specs.ram.total_bytes)
+                                                ))
+                                                .size(12.0)
+                                                .color(TEXT_MUTED),
+                                            )
+                                            .truncate()
+                                            .selectable(false),
+                                        );
+                                        if !disp.is_empty() && ui.available_width() > 110.0 {
+                                            ui.add(
+                                                egui::Label::new(
+                                                    RichText::new("|")
+                                                        .size(12.0)
+                                                        .color(rgba(255, 255, 255, 35)),
+                                                )
+                                                .extend()
+                                                .selectable(false),
+                                            );
+                                            ui.add(
+                                                egui::Label::new(
+                                                    RichText::new(disp)
+                                                        .size(12.0)
+                                                        .color(TEXT_MUTED),
+                                                )
+                                                .truncate()
+                                                .selectable(false),
+                                            );
+                                        }
+                                        if !disk_summary.is_empty() && ui.available_width() > 60.0 {
+                                            ui.add(
+                                                egui::Label::new(
+                                                    RichText::new("|")
+                                                        .size(12.0)
+                                                        .color(rgba(255, 255, 255, 35)),
+                                                )
+                                                .extend()
+                                                .selectable(false),
+                                            );
+                                            ui.add(
+                                                egui::Label::new(
+                                                    RichText::new(disk_summary)
+                                                        .size(12.0)
+                                                        .color(ACCENT_SKY),
+                                                )
+                                                .truncate()
+                                                .selectable(false),
+                                            );
+                                        }
+                                    },
+                                );
+                            },
+                        );
                     });
                 ui.add_space(12.0);
             }

@@ -66,10 +66,13 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           $releaseExists = $false
+          $prevEap = $ErrorActionPreference
+          $ErrorActionPreference = 'Continue'
           gh release view $env:RELEASE_TAG 2>$null | Out-Null
           if ($LASTEXITCODE -eq 0) {
             $releaseExists = $true
           }
+          $ErrorActionPreference = $prevEap
 
           if ($releaseExists) {
             gh release upload $env:RELEASE_TAG $env:ASSET_NAME 'SHA256SUMS.txt' --clobber
