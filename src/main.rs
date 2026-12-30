@@ -174,11 +174,208 @@ struct SearchModal {
     auto_fetch: bool,
 }
 
+struct ConfettiParticle {
+    x: f32,
+    y: f32,
+    vx: f32,
+    vy: f32,
+    w: f32,
+    h: f32,
+    angle: f32,
+    spin: f32,
+    color: Color32,
+    age: f32,
+    max_age: f32,
+}
+
 struct RandomPicker {
     candidate_ids: Vec<String>,
+    reel: Vec<String>,
+    winner_slot: usize,
     current_id: Option<String>,
-    steps_left: usize,
-    next_tick: Instant,
+    started_at: Instant,
+    last_frame: Instant,
+    landed: bool,
+    landed_at: Option<Instant>,
+    confetti_spawned: bool,
+    confetti: Vec<ConfettiParticle>,
+    rng_state: u64,
+}
+
+impl RandomPicker {
+    const SPIN_DURATION_SECS: f32 = 3.2;
+    const START_SLOT: f32 = 3.0;
+    const WINNER_SLOT: usize = 34;
+    const REEL_LEN: usize = 44;
+
+    fn next_u64(&mut self) -> u64 {
+        let mut x = self.rng_state;
+        if x == 0 {
+            x = 0x9E37_79B9_7F4A_7C15;
+        }
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        self.rng_state = x;
+        x
+    }
+
+    fn next_f32(&mut self) -> f32 {
+        ((self.next_u64() >> 40) as f32) / ((1u32 << 24) as f32)
+    }
+
+    fn build_reel(candidates: &[String], rng: &mut u64) -> Vec<String> {
+        let next_idx = |state: &mut u64, len: usize| -> usize {
+            let mut x = *state;
+            if x == 0 {
+                x = 0x9E37_79B9_7F4A_7C15;
+            }
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            *state = x;
+            (x as usize) % len.max(1)
+        };
+
+        let mut reel = Vec::with_capacity(Self::REEL_LEN);
+        if candidates.is_empty() {
+            return reel;
+        }
+        while reel.len() < Self::REEL_LEN {
+            let mut bag = candidates.to_vec();
+            for i in (1..bag.len()).rev() {
+                let j = next_idx(rng, i + 1);
+                bag.swap(i, j);
+            }
+            if candidates.len() > 1 {
+                if let Some(prev) = reel.last() {
+                    if bag.first() == Some(prev) {
+                        let last = bag.len() - 1;
+                        bag.swap(0, last);
+                    }
+                }
+            }
+            for item in bag {
+                reel.push(item);
+                if reel.len() >= Self::REEL_LEN {
+                    break;
+                }
+            }
+        }
+        reel
+    }
+
+    fn new_spin(candidate_ids: Vec<String>) -> Self {
+        let now = Instant::now();
+        let mut rng_state = now_ms()
+            ^ (candidate_ids.len() as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15)
+            ^ 0xA5A5_5A5A_1234_5678;
+        let reel = Self::build_reel(&candidate_ids, &mut rng_state);
+        let current_id = reel
+            .get(Self::START_SLOT as usize)
+            .or_else(|| reel.first())
+            .cloned();
+        Self {
+            candidate_ids,
+            reel,
+            winner_slot: Self::WINNER_SLOT,
+            current_id,
+            started_at: now,
+            last_frame: now,
+            landed: false,
+            landed_at: None,
+            confetti_spawned: false,
+            confetti: Vec::new(),
+            rng_state,
+        }
+    }
+
+    fn respin(&mut self) {
+        let now = Instant::now();
+        self.reel = Self::build_reel(&self.candidate_ids, &mut self.rng_state);
+        self.winner_slot = Self::WINNER_SLOT;
+        self.current_id = self
+            .reel
+            .get(Self::START_SLOT as usize)
+            .or_else(|| self.reel.first())
+            .cloned();
+        self.started_at = now;
+        self.last_frame = now;
+        self.landed = false;
+        self.landed_at = None;
+        self.confetti_spawned = false;
+        self.confetti.clear();
+    }
+
+    fn slot_position(&self, now: Instant) -> f32 {
+        let t = (now.duration_since(self.started_at).as_secs_f32() / Self::SPIN_DURATION_SECS)
+            .clamp(0.0, 1.0);
+        let eased = 1.0 - (1.0 - t).powi(4);
+        let target = self
+            .winner_slot
+            .min(self.reel.len().saturating_sub(1)) as f32;
+        Self::START_SLOT + (target - Self::START_SLOT) * eased
+    }
+
+    fn spawn_confetti(&mut self, origin: egui::Pos2) {
+        const PALETTE: [Color32; 8] = [
+            ACCENT_SKY,
+            ACCENT_EMERALD,
+            ACCENT_AMBER,
+            ACCENT_ROSE,
+            ACCENT_VIOLET,
+            Color32::WHITE,
+            rgb(250, 204, 21),
+            rgb(34, 211, 238),
+        ];
+        self.confetti.clear();
+        self.confetti.reserve(85);
+        for i in 0..85 {
+            let spread_x = match i % 3 {
+                0 => -48.0,
+                1 => 0.0,
+                _ => 48.0,
+            };
+            let vx = (self.next_f32() - 0.5) * 720.0 + spread_x * 1.4;
+            let vy = -180.0 - self.next_f32() * 360.0;
+            let w = 5.0 + self.next_f32() * 5.0;
+            let h = 3.0 + self.next_f32() * 3.0;
+            let angle = self.next_f32() * std::f32::consts::TAU;
+            let spin = (self.next_f32() - 0.5) * 20.0;
+            let color = PALETTE[i % PALETTE.len()];
+            let max_age = 1.6 + self.next_f32() * 1.1;
+            let px = origin.x + spread_x + (self.next_f32() - 0.5) * 24.0;
+            let py = origin.y - 16.0 + (self.next_f32() - 0.5) * 20.0;
+            self.confetti.push(ConfettiParticle {
+                x: px,
+                y: py,
+                vx,
+                vy,
+                w,
+                h,
+                angle,
+                spin,
+                color,
+                age: 0.0,
+                max_age,
+            });
+        }
+        self.confetti_spawned = true;
+    }
+
+    fn step_confetti(&mut self, dt: f32) {
+        let drag = (1.0 - dt * 1.15).max(0.0);
+        for p in &mut self.confetti {
+            p.age += dt;
+            p.vy += 540.0 * dt;
+            p.vx *= drag;
+            p.vx += (p.age * 7.0 + p.spin).sin() * 28.0 * dt;
+            p.x += p.vx * dt;
+            p.y += p.vy * dt;
+            p.angle += p.spin * dt;
+        }
+        self.confetti.retain(|p| p.age < p.max_age);
+    }
 }
 
 struct GameVaultApp {
@@ -1032,9 +1229,11 @@ impl GameVaultApp {
                 }
                 GamepadEvent::Confirm => {
                     if let Some(ref rp) = self.random_picker {
-                        if let Some(id) = rp.current_id.clone() {
-                            self.random_picker = None;
-                            self.launch_and_track(&id);
+                        if rp.landed {
+                            if let Some(id) = rp.current_id.clone() {
+                                self.random_picker = None;
+                                self.launch_and_track(&id);
+                            }
                         }
                     } else if let Some(ref gid) = self.selected_game_id.clone() {
                         self.launch_and_track(gid);
@@ -1053,8 +1252,7 @@ impl GameVaultApp {
                 }
                 GamepadEvent::QuickAction => {
                     if let Some(ref mut rp) = self.random_picker {
-                        rp.steps_left = 14;
-                        rp.next_tick = Instant::now();
+                        rp.respin();
                     } else if let Some(ref gid) = self.selected_game_id.clone() {
                         if let Some(g) = self.games.iter_mut().find(|x| &x.id == gid) {
                             g.is_favorite = !g.is_favorite;
@@ -1079,13 +1277,7 @@ impl GameVaultApp {
                             .iter()
                             .map(|&i| self.games[i].id.clone())
                             .collect();
-                        let first = ids.first().cloned();
-                        self.random_picker = Some(RandomPicker {
-                            current_id: first,
-                            candidate_ids: ids,
-                            steps_left: 14,
-                            next_tick: Instant::now(),
-                        });
+                        self.random_picker = Some(RandomPicker::new_spin(ids));
                     }
                 }
             }
@@ -1808,17 +2000,35 @@ impl eframe::App for GameVaultApp {
             }
         }
 
-        // Random picker roulette animation
+        // Random picker slot-machine reel & confetti animation
         if let Some(ref mut rp) = self.random_picker {
-            if rp.steps_left > 0 && Instant::now() >= rp.next_tick {
-                if !rp.candidate_ids.is_empty() {
-                    let idx = (now_ms() as usize + rp.steps_left * 7) % rp.candidate_ids.len();
-                    rp.current_id = rp.candidate_ids.get(idx).cloned();
+            let now = Instant::now();
+            let dt = now.duration_since(rp.last_frame).as_secs_f32().min(0.05);
+            rp.last_frame = now;
+
+            if !rp.reel.is_empty() {
+                let slot_pos = rp.slot_position(now);
+                let active_idx = (slot_pos.round() as usize).min(rp.reel.len() - 1);
+                rp.current_id = rp.reel.get(active_idx).cloned();
+                if !rp.landed
+                    && now.duration_since(rp.started_at).as_secs_f32()
+                        >= RandomPicker::SPIN_DURATION_SECS
+                {
+                    rp.landed = true;
+                    rp.landed_at = Some(now);
+                    let win_idx = rp.winner_slot.min(rp.reel.len() - 1);
+                    rp.current_id = rp.reel.get(win_idx).cloned();
                 }
-                rp.steps_left -= 1;
-                let step = 14usize.saturating_sub(rp.steps_left) as u64;
-                rp.next_tick = Instant::now() + Duration::from_millis(55 + step * 14);
-                ctx.request_repaint_after(Duration::from_millis(60));
+            }
+
+            rp.step_confetti(dt);
+
+            let settling = rp
+                .landed_at
+                .map(|t| now.duration_since(t).as_secs_f32() < 0.35)
+                .unwrap_or(false);
+            if !rp.landed || !rp.confetti.is_empty() || settling {
+                ctx.request_repaint();
             }
         }
 
@@ -2689,13 +2899,7 @@ impl GameVaultApp {
                         .iter()
                         .map(|&i| self.games[i].id.clone())
                         .collect();
-                    let first = ids.first().cloned();
-                    self.random_picker = Some(RandomPicker {
-                        current_id: first,
-                        candidate_ids: ids,
-                        steps_left: 14,
-                        next_tick: Instant::now(),
-                    });
+                    self.random_picker = Some(RandomPicker::new_spin(ids));
                 }
             });
         });
@@ -6286,7 +6490,7 @@ impl GameVaultApp {
     }
 
     fn render_random_picker(&mut self, ctx: &egui::Context) {
-        let Some(rp) = self.random_picker.take() else {
+        let Some(mut rp) = self.random_picker.take() else {
             return;
         };
         let mut keep = true;
@@ -6294,82 +6498,347 @@ impl GameVaultApp {
         let mut play_game = None;
         let mut view_game = None;
         let accent = self.accent();
+        let now = Instant::now();
         if draw_modal_backdrop(ctx, "random_backdrop") {
             keep = false;
         }
+
+        let id_to_idx: HashMap<&str, usize> = self
+            .games
+            .iter()
+            .enumerate()
+            .map(|(idx, g)| (g.id.as_str(), idx))
+            .collect();
 
         egui::Window::new("random_modal")
             .title_bar(false)
             .collapsible(false)
             .resizable(false)
-            .fixed_size(Vec2::new(360.0, 460.0))
+            .fixed_size(Vec2::new(620.0, 445.0))
             .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
             .frame(modal_window_frame())
             .show(ctx, |ui| {
-                if draw_modal_header(ui, "Surprise Me!", None, true) {
+                let badge = if rp.landed {
+                    ("WINNER", ACCENT_EMERALD)
+                } else {
+                    ("SPINNING", ACCENT_VIOLET)
+                };
+                if draw_modal_header(ui, "Surprise Me!", Some(badge), true) {
                     keep = false;
                 }
-                ui.add_space(8.0);
-                ui.vertical_centered(|ui| {
-                    if let Some(ref cid) = rp.current_id {
-                        if let Some(g) = self.games.iter().find(|x| &x.id == cid) {
-                            let (rect, _) = ui
-                                .allocate_exact_size(Vec2::new(186.0, 279.0), egui::Sense::hover());
-                            ui.painter()
-                                .rect_filled(rect, CornerRadius::same(12), BG_CARD);
-                            if let Some(tex_id) =
-                                self.cover_cache.get_or_request(g, &self.rt, ctx)
-                            {
-                                ui.put(
-                                    rect,
-                                    egui::Image::from_texture((tex_id, rect.size()))
-                                        .corner_radius(CornerRadius::same(12)),
-                                );
+                ui.add_space(10.0);
+
+                // Clipped slot-machine reel viewport
+                let reel_w = ui.available_width();
+                let reel_h = 236.0;
+                let (reel_rect, _) =
+                    ui.allocate_exact_size(Vec2::new(reel_w, reel_h), egui::Sense::hover());
+
+                ui.painter()
+                    .rect_filled(reel_rect, CornerRadius::same(12), rgb(8, 10, 16));
+                ui.painter().rect_stroke(
+                    reel_rect,
+                    CornerRadius::same(12),
+                    Stroke::new(1.0_f32, BORDER_STRONG),
+                    StrokeKind::Inside,
+                );
+
+                let slot_pos = rp.slot_position(now);
+                let card_w = 136.0_f32;
+                let card_h = 204.0_f32;
+                let gap = 12.0_f32;
+                let stride = card_w + gap;
+                let center = reel_rect.center();
+
+                if rp.landed && !rp.confetti_spawned {
+                    rp.spawn_confetti(center);
+                    ctx.request_repaint();
+                }
+
+                let inner_clip = reel_rect.shrink(2.0);
+                let reel_painter = ui.painter_at(inner_clip);
+
+                // Pre-warm upcoming covers so scrolling reel stays populated
+                if !rp.reel.is_empty() {
+                    let warm_start = (slot_pos.floor() as usize).saturating_sub(3);
+                    let warm_end =
+                        ((slot_pos.ceil() as usize) + 6).min(rp.reel.len().saturating_sub(1));
+                    for i in warm_start..=warm_end {
+                        if let Some(id) = rp.reel.get(i) {
+                            if let Some(&gi) = id_to_idx.get(id.as_str()) {
+                                let _ =
+                                    self.cover_cache.get_or_request(&self.games[gi], &self.rt, ctx);
                             }
-                            ui.painter().rect_stroke(
-                                rect,
-                                CornerRadius::same(12),
-                                Stroke::new(1.5_f32, rgba(accent.r(), accent.g(), accent.b(), 140)),
-                                StrokeKind::Inside,
-                            );
-                            ui.add_space(12.0);
-                            ui.label(
-                                RichText::new(&g.title)
-                                    .size(17.5)
-                                    .strong()
-                                    .color(Color32::WHITE),
-                            );
-                            ui.label(
-                                RichText::new(g.launcher.label())
-                                    .size(12.0)
-                                    .color(TEXT_MUTED),
-                            );
-                            ui.add_space(14.0);
-                            ui.horizontal(|ui| {
-                                if ui.button("Spin Again").clicked() {
-                                    respin = true;
-                                }
-                                if ui.button("Details").clicked() {
-                                    view_game = Some(g.id.clone());
-                                }
-                                if ui
-                                    .add(
-                                        egui::Button::new(
-                                            RichText::new("Play").strong().color(BG_DARK),
-                                        )
-                                        .fill(accent)
-                                        .stroke(Stroke::NONE)
-                                        .corner_radius(CornerRadius::same(8)),
-                                    )
-                                    .clicked()
-                                {
-                                    play_game = Some(g.id.clone());
-                                }
-                            });
                         }
+                    }
+
+                    let vis_start = ((slot_pos - 3.0).floor() as isize).max(0) as usize;
+                    let vis_end =
+                        ((slot_pos + 3.0).ceil() as isize).min(rp.reel.len() as isize - 1) as usize;
+                    let settle_t = rp
+                        .landed_at
+                        .map(|t| now.duration_since(t).as_secs_f32())
+                        .unwrap_or(0.0);
+
+                    let clipped_ui = ui.new_child(egui::UiBuilder::new().max_rect(inner_clip));
+                    for i in vis_start..=vis_end {
+                        let dx = (i as f32 - slot_pos) * stride;
+                        let dist = (dx.abs() / stride).min(2.5);
+                        let is_winner = rp.landed && i == rp.winner_slot;
+
+                        let mut scale = 1.0 - dist * 0.06;
+                        if is_winner {
+                            let pop = 1.0 - ((settle_t - 0.12).abs() / 0.12).clamp(0.0, 1.0);
+                            scale = 1.02 + 0.055 * pop;
+                        }
+
+                        let card_size = Vec2::new(card_w * scale, card_h * scale);
+                        let card_rect = Rect::from_center_size(
+                            egui::pos2(center.x + dx, center.y),
+                            card_size,
+                        );
+
+                        if is_winner {
+                            reel_painter.rect_filled(
+                                card_rect.expand(4.0),
+                                CornerRadius::same(13),
+                                rgba(accent.r(), accent.g(), accent.b(), 46),
+                            );
+                        }
+
+                        reel_painter.rect_filled(card_rect, CornerRadius::same(10), BG_CARD);
+
+                        if let Some(id) = rp.reel.get(i) {
+                            if let Some(&gi) = id_to_idx.get(id.as_str()) {
+                                let g = &self.games[gi];
+                                if let Some(tex_id) =
+                                    self.cover_cache.get_or_request(g, &self.rt, ctx)
+                                {
+                                    egui::Image::from_texture((tex_id, card_size))
+                                        .corner_radius(CornerRadius::same(10))
+                                        .paint_at(&clipped_ui, card_rect);
+                                } else {
+                                    let short = truncate_to_width(
+                                        &reel_painter,
+                                        &g.title,
+                                        FontId::proportional(11.5),
+                                        card_size.x - 16.0,
+                                    );
+                                    reel_painter.text(
+                                        card_rect.center(),
+                                        egui::Align2::CENTER_CENTER,
+                                        short,
+                                        FontId::proportional(11.5),
+                                        TEXT_MUTED,
+                                    );
+                                }
+                            }
+                        }
+
+                        // Subtle dim on off-center covers
+                        let dim_a = if is_winner {
+                            0
+                        } else {
+                            (dist * 62.0).min(145.0) as u8
+                        };
+                        if dim_a > 0 {
+                            reel_painter.rect_filled(
+                                card_rect,
+                                CornerRadius::same(10),
+                                rgba(8, 10, 16, dim_a),
+                            );
+                        }
+
+                        let (stroke_w, stroke_col) = if is_winner {
+                            (2.5_f32, accent)
+                        } else {
+                            (1.0_f32, rgba(255, 255, 255, 32))
+                        };
+                        reel_painter.rect_stroke(
+                            card_rect,
+                            CornerRadius::same(10),
+                            Stroke::new(stroke_w, stroke_col),
+                            StrokeKind::Inside,
+                        );
+                    }
+                }
+
+                // Soft edge fade-out vignette bands on left and right
+                let fade_alphas: [u8; 4] = [215, 150, 90, 38];
+                let band_w = 13.0_f32;
+                for (step, &alpha) in fade_alphas.iter().enumerate() {
+                    let x_left = inner_clip.left() + step as f32 * band_w;
+                    let x_right = inner_clip.right() - (step as f32 + 1.0) * band_w;
+                    reel_painter.rect_filled(
+                        Rect::from_min_max(
+                            egui::pos2(x_left, inner_clip.top()),
+                            egui::pos2(x_left + band_w, inner_clip.bottom()),
+                        ),
+                        CornerRadius::ZERO,
+                        rgba(8, 10, 16, alpha),
+                    );
+                    reel_painter.rect_filled(
+                        Rect::from_min_max(
+                            egui::pos2(x_right, inner_clip.top()),
+                            egui::pos2(x_right + band_w, inner_clip.bottom()),
+                        ),
+                        CornerRadius::ZERO,
+                        rgba(8, 10, 16, alpha),
+                    );
+                }
+
+                // Center pointer hairline & slot-machine triangles
+                let ptr_col = if rp.landed { accent } else { ACCENT_AMBER };
+                reel_painter.line_segment(
+                    [
+                        egui::pos2(center.x, inner_clip.top()),
+                        egui::pos2(center.x, inner_clip.top() + 10.0),
+                    ],
+                    Stroke::new(1.5_f32, rgba(ptr_col.r(), ptr_col.g(), ptr_col.b(), 150)),
+                );
+                reel_painter.line_segment(
+                    [
+                        egui::pos2(center.x, inner_clip.bottom() - 10.0),
+                        egui::pos2(center.x, inner_clip.bottom()),
+                    ],
+                    Stroke::new(1.5_f32, rgba(ptr_col.r(), ptr_col.g(), ptr_col.b(), 150)),
+                );
+                let top_tri = vec![
+                    egui::pos2(center.x - 8.0, reel_rect.top() - 1.0),
+                    egui::pos2(center.x + 8.0, reel_rect.top() - 1.0),
+                    egui::pos2(center.x, reel_rect.top() + 11.0),
+                ];
+                let bot_tri = vec![
+                    egui::pos2(center.x - 8.0, reel_rect.bottom() + 1.0),
+                    egui::pos2(center.x + 8.0, reel_rect.bottom() + 1.0),
+                    egui::pos2(center.x, reel_rect.bottom() - 11.0),
+                ];
+                reel_painter.add(egui::Shape::convex_polygon(top_tri, ptr_col, Stroke::NONE));
+                reel_painter.add(egui::Shape::convex_polygon(bot_tri, ptr_col, Stroke::NONE));
+
+                ui.add_space(16.0);
+
+                // Current / winner title & metadata line
+                let active_game = rp
+                    .current_id
+                    .as_deref()
+                    .and_then(|id| id_to_idx.get(id).map(|&gi| &self.games[gi]));
+                ui.vertical_centered(|ui| {
+                    if let Some(g) = active_game {
+                        let title_col = if rp.landed {
+                            Color32::WHITE
+                        } else {
+                            TEXT_SECONDARY
+                        };
+                        ui.label(
+                            RichText::new(&g.title)
+                                .size(19.0)
+                                .strong()
+                                .color(title_col),
+                        );
+                        ui.add_space(3.0);
+                        let mut sub = g.launcher.label().to_string();
+                        if let Some(pct) = g
+                            .metadata
+                            .as_ref()
+                            .and_then(|m| m.rating.as_ref())
+                            .and_then(|r| r.percent_positive)
+                        {
+                            sub.push_str(&format!("  ·  {pct}% positive"));
+                        }
+                        if rp.landed {
+                            if let Some(sz) = g.size_bytes {
+                                sub.push_str(&format!("  ·  {}", format_bytes(sz)));
+                            }
+                        }
+                        ui.label(RichText::new(sub).size(12.5).color(TEXT_MUTED));
+                    } else {
+                        ui.label(RichText::new("Rolling...").size(18.0).color(TEXT_MUTED));
+                    }
+                });
+
+                ui.add_space(18.0);
+
+                // Centered action buttons
+                let btn_row_w = 340.0_f32;
+                let pad_left = ((ui.available_width() - btn_row_w) * 0.5).max(0.0);
+                ui.horizontal(|ui| {
+                    ui.add_space(pad_left);
+                    ui.spacing_mut().item_spacing.x = 10.0;
+                    if ui
+                        .add_sized(
+                            Vec2::new(108.0, 34.0),
+                            egui::Button::new(RichText::new("Spin Again").size(13.0))
+                                .fill(BTN_IDLE)
+                                .stroke(Stroke::new(1.0_f32, BORDER_STRONG))
+                                .corner_radius(CornerRadius::same(8)),
+                        )
+                        .clicked()
+                    {
+                        respin = true;
+                    }
+                    if ui
+                        .add_enabled_ui(rp.landed, |ui| {
+                            ui.add_sized(
+                                Vec2::new(98.0, 34.0),
+                                egui::Button::new(RichText::new("Details").size(13.0))
+                                    .fill(BTN_IDLE)
+                                    .stroke(Stroke::new(1.0_f32, BORDER_SUBTLE))
+                                    .corner_radius(CornerRadius::same(8)),
+                            )
+                        })
+                        .inner
+                        .clicked()
+                    {
+                        view_game = rp.current_id.clone();
+                    }
+                    if ui
+                        .add_enabled_ui(rp.landed, |ui| {
+                            ui.add_sized(
+                                Vec2::new(114.0, 34.0),
+                                egui::Button::new(
+                                    RichText::new("Play Now")
+                                        .size(13.0)
+                                        .strong()
+                                        .color(BG_DARK),
+                                )
+                                .fill(accent)
+                                .stroke(Stroke::NONE)
+                                .corner_radius(CornerRadius::same(8)),
+                            )
+                        })
+                        .inner
+                        .clicked()
+                    {
+                        play_game = rp.current_id.clone();
                     }
                 });
             });
+
+        // Foreground confetti overlay
+        if !rp.confetti.is_empty() {
+            let fg_painter = ctx.layer_painter(egui::LayerId::new(
+                egui::Order::Foreground,
+                egui::Id::new("surprise_confetti"),
+            ));
+            for p in &rp.confetti {
+                let life = (p.age / p.max_age).clamp(0.0, 1.0);
+                let alpha = if life > 0.65 {
+                    (((1.0 - life) / 0.35) * 255.0).clamp(0.0, 255.0) as u8
+                } else {
+                    255
+                };
+                let c = rgba(p.color.r(), p.color.g(), p.color.b(), alpha);
+                let hw = p.w * 0.5;
+                let hh = p.h * 0.5;
+                let (sin, cos) = p.angle.sin_cos();
+                let rot = |lx: f32, ly: f32| {
+                    egui::pos2(p.x + lx * cos - ly * sin, p.y + lx * sin + ly * cos)
+                };
+                let pts = vec![rot(-hw, -hh), rot(hw, -hh), rot(hw, hh), rot(-hw, hh)];
+                fg_painter.add(egui::Shape::convex_polygon(pts, c, Stroke::NONE));
+            }
+        }
 
         if let Some(id) = play_game {
             self.launch_and_track(&id);
@@ -6380,12 +6849,9 @@ impl GameVaultApp {
             return;
         }
         if respin {
-            self.random_picker = Some(RandomPicker {
-                candidate_ids: rp.candidate_ids,
-                current_id: rp.current_id,
-                steps_left: 14,
-                next_tick: Instant::now(),
-            });
+            rp.respin();
+            self.random_picker = Some(rp);
+            ctx.request_repaint();
             return;
         }
         if keep {
