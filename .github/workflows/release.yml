@@ -131,6 +131,8 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: Download build artifacts
         uses: actions/download-artifact@v4
@@ -165,10 +167,23 @@ jobs:
           if gh release view "${RELEASE_TAG}" >/dev/null 2>&1; then
             gh release upload "${RELEASE_TAG}" release-assets/* --clobber
           else
-            CHECKSUMS=$(cat release-assets/SHA256SUMS.txt)
-            NOTES=$(printf "### Checksums\n\n\`\`\`\n%s\n\`\`\`\n" "$CHECKSUMS")
+            PREV_TAG=$(git describe --tags --abbrev=0 --match 'v*' "${RELEASE_TAG}^" 2>/dev/null || true)
+            if [ -n "$PREV_TAG" ]; then
+              CHANGES=$(git log --no-merges --pretty=format:"- %s (%h)" "${PREV_TAG}..${RELEASE_TAG}")
+            else
+              CHANGES=$(git log --no-merges -n 20 --pretty=format:"- %s (%h)" "${RELEASE_TAG}")
+            fi
+            if [ -z "$CHANGES" ]; then
+              CHANGES=$(git log --no-merges -n 1 --pretty=format:"- %s (%h)" "${RELEASE_TAG}")
+            fi
+            {
+              printf "## What's Changed\n\n%s\n" "$CHANGES"
+              if [ -n "$PREV_TAG" ]; then
+                printf "\n**Full Changelog**: https://github.com/%s/compare/%s...%s\n" "$GITHUB_REPOSITORY" "$PREV_TAG" "$RELEASE_TAG"
+              fi
+              printf "\n### SHA-256 Checksums\n\n\`\`\`\n%s\n\`\`\`\n" "$(cat release-assets/SHA256SUMS.txt)"
+            } > release-notes.md
             gh release create "${RELEASE_TAG}" release-assets/* \
               --title "GameVault ${RELEASE_TAG}" \
-              --generate-notes \
-              --notes "$NOTES"
+              --notes-file release-notes.md
           fi
