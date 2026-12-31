@@ -1,7 +1,7 @@
 #[cfg_attr(not(windows), allow(dead_code))]
 pub enum TrayAction {
     ShowWindow,
-    Launched(String),
+    Launched(String, Option<u32>),
     Quit,
 }
 
@@ -129,7 +129,7 @@ mod platform {
                     if let Some(entry) = entry_opt {
                         let res = launch_game(&entry);
                         if res.ok {
-                            let _ = tx_menu.send(TrayAction::Launched(gid.to_string()));
+                            let _ = tx_menu.send(TrayAction::Launched(gid.to_string(), res.pid));
                             ctx_menu.request_repaint();
                         }
                     }

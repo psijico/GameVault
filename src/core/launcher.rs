@@ -135,6 +135,7 @@ pub fn launch_game(game: &GameEntry) -> ActionResult {
                         ok: true,
                         method: Some("steam-args".to_string()),
                         error: None,
+                        pid: None,
                     };
                 }
             }
@@ -150,6 +151,7 @@ pub fn launch_game(game: &GameEntry) -> ActionResult {
                     ok: true,
                     method: Some("appsFolder".to_string()),
                     error: None,
+                    pid: None,
                 };
             }
         }
@@ -161,6 +163,7 @@ pub fn launch_game(game: &GameEntry) -> ActionResult {
                         ok: true,
                         method: Some("bottles".to_string()),
                         error: None,
+                        pid: None,
                     };
                 }
                 Err(err) => {
@@ -169,6 +172,7 @@ pub fn launch_game(game: &GameEntry) -> ActionResult {
                             ok: false,
                             method: None,
                             error: Some(err),
+                            pid: None,
                         };
                     }
                 }
@@ -180,6 +184,7 @@ pub fn launch_game(game: &GameEntry) -> ActionResult {
                     ok: true,
                     method: Some("uri".to_string()),
                     error: None,
+                    pid: None,
                 };
             }
         }
@@ -193,6 +198,7 @@ pub fn launch_game(game: &GameEntry) -> ActionResult {
                 ok: false,
                 method: None,
                 error: Some(format!("Executable not found: {exe}")),
+                pid: None,
             };
         }
         let mut cmd = Command::new(exe_path);
@@ -203,11 +209,12 @@ pub fn launch_game(game: &GameEntry) -> ActionResult {
             cmd.current_dir(parent);
         }
         match cmd.spawn() {
-            Ok(_) => {
+            Ok(child) => {
                 return ActionResult {
                     ok: true,
                     method: Some("exe".to_string()),
                     error: None,
+                    pid: Some(child.id()),
                 };
             }
             Err(e) => {
@@ -227,11 +234,12 @@ pub fn launch_game(game: &GameEntry) -> ActionResult {
                         if let Some(parent) = exe_path.parent() {
                             sh.current_dir(parent);
                         }
-                        if sh.spawn().is_ok() {
+                        if let Ok(child) = sh.spawn() {
                             return ActionResult {
                                 ok: true,
                                 method: Some("sh".to_string()),
                                 error: None,
+                                pid: Some(child.id()),
                             };
                         }
                     }
@@ -240,6 +248,7 @@ pub fn launch_game(game: &GameEntry) -> ActionResult {
                     ok: false,
                     method: None,
                     error: Some(e.to_string()),
+                    pid: None,
                 };
             }
         }
@@ -252,6 +261,7 @@ pub fn launch_game(game: &GameEntry) -> ActionResult {
             "No launch URI or executable path configured. Use Match / Edit to pick the game executable."
                 .to_string(),
         ),
+        pid: None,
     }
 }
 
@@ -314,6 +324,7 @@ pub fn uninstall_game(game: &GameEntry) -> ActionResult {
                 ok: true,
                 method: Some("steam".to_string()),
                 error: None,
+                pid: None,
             };
         }
     }
@@ -334,6 +345,7 @@ pub fn uninstall_game(game: &GameEntry) -> ActionResult {
             ok: true,
             method: Some("windows-settings".to_string()),
             error: None,
+            pid: None,
         };
     }
 
@@ -342,12 +354,14 @@ pub fn uninstall_game(game: &GameEntry) -> ActionResult {
             ok: true,
             method: Some("folder".to_string()),
             error: None,
+            pid: None,
         }
     } else {
         ActionResult {
             ok: false,
             method: None,
             error: Some("Install location not found on disk.".to_string()),
+            pid: None,
         }
     }
 }

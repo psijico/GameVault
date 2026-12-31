@@ -1121,7 +1121,7 @@ impl GameVaultApp {
         if res.ok {
             let title = self.games[idx].title.clone();
             self.games[idx].last_launched_at = Some(now_ms());
-            if let Some((eid, sess)) = self.playtime.start(&self.games[idx]) {
+            if let Some((eid, sess)) = self.playtime.start(&self.games[idx], res.pid) {
                 self.record_session(&eid, sess);
             } else {
                 self.save_library_async();
@@ -1965,11 +1965,11 @@ impl eframe::App for GameVaultApp {
                     ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
                     ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
                 }
-                TrayAction::Launched(gid) => {
+                TrayAction::Launched(gid, pid) => {
                     if let Some(idx) = self.games.iter().position(|g| g.id == gid) {
                         let title = self.games[idx].title.clone();
                         self.games[idx].last_launched_at = Some(now_ms());
-                        if let Some((eid, sess)) = self.playtime.start(&self.games[idx]) {
+                        if let Some((eid, sess)) = self.playtime.start(&self.games[idx], pid) {
                             self.record_session(&eid, sess);
                         } else {
                             self.save_library_async();
@@ -1999,11 +1999,22 @@ impl eframe::App for GameVaultApp {
         self.handle_gamepad_events(ctx);
         self.cover_cache.poll_uploads(ctx);
 
-        // Native playtime tracking poll every 15s (zero subprocesses)
-        if self.last_poll.elapsed() >= Duration::from_secs(15) {
-            self.last_poll = Instant::now();
-            if let Some((gid, sess)) = self.playtime.poll() {
-                self.record_session(&gid, sess);
+        // Native playtime tracking poll every 1s while a game is active (zero CPU when idle)
+        if self.playtime.active().is_some() {
+            ctx.request_repaint_after(Duration::from_secs(1));
+            if self.last_poll.elapsed() >= Duration::from_secs(1) {
+                self.last_poll = Instant::now();
+                if let Some((gid, sess)) = self.playtime.poll() {
+                    let title = self
+                        .games
+                        .iter()
+                        .find(|g| g.id == gid)
+                        .map(|g| g.title.clone())
+                        .unwrap_or_else(|| "Game".to_string());
+                    let mins = sess.duration_minutes;
+                    self.record_session(&gid, sess);
+                    self.push_toast(format!("Played {title} ({mins}m)"), false);
+                }
             }
         }
 
