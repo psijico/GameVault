@@ -14,9 +14,9 @@ GameVault finds the games already installed on your PC — Steam, Epic, GOG, Ubi
 
 Single portable binary · Windows 10/11 & Linux x64 · No installer, no runtime, no sign-up
 
-![GameVault demo: auto-scan, browse PC and emulator games, game details](docs/screenshots/demo.gif)
+![GameVault demo: centered library grid, scroll, Vortex-modded Skyrim SE details, Surprise Me! reel, Stats & Wrapped, and Settings About](docs/screenshots/demo.gif)
 
-![GameVault Library](docs/screenshots/library.jpg)
+![GameVault Library with centered grid, My PC banner, and Vortex Mods badge](docs/screenshots/library.jpg)
 
 ## Why GameVault?
 
@@ -46,11 +46,15 @@ Single portable binary · Windows 10/11 & Linux x64 · No installer, no runtime,
 - **Storage & cleanup:** Per-drive folder sizes, open-folder, and uninstall actions
 - **Customization & updates:** 5 live accent themes, UI scaling (90–130%), screenshot gallery lightbox, quick links (Steam / PCGamingWiki / IGDB / HowLongToBeat), JSON backup/restore, portable mode, and a **SHA-256 verified in-app auto-updater** with formatted Markdown release notes
 
-![GameVault Game Details](docs/screenshots/details.jpg)
+![GameVault Game Details showing Vortex (476 mods), Play (SKSE64), Play Vanilla, Default toggle, and Open Vortex](docs/screenshots/details.jpg)
 
-![Emulators and ROMs in GameVault](docs/screenshots/emulators.jpg)
+![Surprise Me! slot-machine cover reel with confetti winner reveal](docs/screenshots/surprise.gif)
 
-![GameVault Stats and Gaming Wrapped](docs/screenshots/wrapped.jpg)
+![Emulators and ROMs in GameVault with aspect-aware covers](docs/screenshots/emulators.jpg)
+
+![GameVault Stats and Gaming Wrapped dashboard](docs/screenshots/wrapped.jpg)
+
+![GameVault Settings About tab](docs/screenshots/about.jpg)
 
 ## How it compares
 
