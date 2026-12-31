@@ -129,7 +129,13 @@ mod platform {
                     if let Some(entry) = entry_opt {
                         let res = launch_game(&entry);
                         if res.ok {
-                            let _ = tx_menu.send(TrayAction::Launched(gid.to_string(), res.pid));
+                            let is_vortex_loader = res
+                                .method
+                                .as_deref()
+                                .map(|m| m.starts_with("vortex:"))
+                                .unwrap_or(false);
+                            let track_pid = if is_vortex_loader { None } else { res.pid };
+                            let _ = tx_menu.send(TrayAction::Launched(gid.to_string(), track_pid));
                             ctx_menu.request_repaint();
                         }
                     }

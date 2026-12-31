@@ -1,6 +1,6 @@
 #[cfg(windows)]
 use std::os::windows::process::CommandExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 #[cfg(not(windows))]
 use std::process::Stdio;
@@ -123,7 +123,134 @@ fn launch_bottles_uri(uri: &str) -> Result<(), String> {
         .map_err(|e| format!("Could not run bottles-cli or Flatpak Bottles: {e}"))
 }
 
+pub fn find_vortex_exe() -> Option<PathBuf> {
+    #[cfg(windows)]
+    {
+        use winreg::enums::HKEY_CLASSES_ROOT;
+        use winreg::RegKey;
+
+        let hkcr = RegKey::predef(HKEY_CLASSES_ROOT);
+        if let Ok(key) = hkcr.open_subkey(r"nxm\shell\open\command") {
+            if let Ok(cmd) = key.get_value::<String, _>("") {
+                let trimmed = cmd.trim();
+                let extracted = if let Some(rest) = trimmed.strip_prefix('"') {
+                    rest.split('"').next().unwrap_or("")
+                } else {
+                    trimmed.split_whitespace().next().unwrap_or("")
+                };
+                let p = PathBuf::from(extracted);
+                if p.is_file() {
+                    return Some(p);
+                }
+            }
+        }
+
+        for (var, rel) in [
+            ("ProgramFiles", r"Black Tree Gaming Ltd\Vortex\Vortex.exe"),
+            ("ProgramFiles(x86)", r"Black Tree Gaming Ltd\Vortex\Vortex.exe"),
+            ("LOCALAPPDATA", r"Programs\Vortex\Vortex.exe"),
+        ] {
+            if let Some(base) = std::env::var_os(var) {
+                let p = PathBuf::from(base).join(rel);
+                if p.is_file() {
+                    return Some(p);
+                }
+            }
+        }
+        None
+    }
+    #[cfg(not(windows))]
+    {
+        None
+    }
+}
+
+pub fn launch_vortex() -> ActionResult {
+    let Some(exe) = find_vortex_exe() else {
+        return ActionResult {
+            ok: false,
+            method: None,
+            error: Some("Vortex executable not found on this system.".to_string()),
+            pid: None,
+        };
+    };
+    let mut cmd = Command::new(&exe);
+    if let Some(parent) = exe.parent() {
+        cmd.current_dir(parent);
+    }
+    #[cfg(not(windows))]
+    {
+        cmd.stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+    }
+    match cmd.spawn() {
+        Ok(child) => ActionResult {
+            ok: true,
+            method: Some("vortex-app".to_string()),
+            error: None,
+            pid: Some(child.id()),
+        },
+        Err(e) => ActionResult {
+            ok: false,
+            method: None,
+            error: Some(format!("Failed to launch Vortex: {e}")),
+            pid: None,
+        },
+    }
+}
+
 pub fn launch_game(game: &GameEntry) -> ActionResult {
+    launch_game_with_mode(game, false)
+}
+
+pub fn launch_game_with_mode(game: &GameEntry, force_vanilla: bool) -> ActionResult {
+    // -1. Vortex-modded games with a detected script extender (e.g. SKSE64, F4SE)
+    if !force_vanilla {
+        if let Some(ref vx) = game.vortex {
+            if vx.launch_modded {
+                if let Some(ref loader_str) = vx.loader_path {
+                    let loader_path = Path::new(loader_str);
+                    if loader_path.is_file() {
+                        let mut cmd = Command::new(loader_path);
+                        if let Some(args) = &game.launch_args {
+                            cmd.args(args);
+                        }
+                        if let Some(dir) = game.install_dir.as_deref() {
+                            let dp = Path::new(dir);
+                            if dp.is_dir() {
+                                cmd.current_dir(dp);
+                            } else if let Some(parent) = loader_path.parent() {
+                                cmd.current_dir(parent);
+                            }
+                        } else if let Some(parent) = loader_path.parent() {
+                            cmd.current_dir(parent);
+                        }
+                        match cmd.spawn() {
+                            Ok(child) => {
+                                let lbl = vx.loader_label.as_deref().unwrap_or("Script Extender");
+                                return ActionResult {
+                                    ok: true,
+                                    method: Some(format!("vortex:{lbl}")),
+                                    error: None,
+                                    pid: Some(child.id()),
+                                };
+                            }
+                            Err(e) => {
+                                return ActionResult {
+                                    ok: false,
+                                    method: None,
+                                    error: Some(format!("Failed to launch {}: {e}", loader_str)),
+                                    pid: None,
+                                };
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     // 0. Steam games with custom launch arguments use steam://run/<id>//<args>
     if game.launcher == LauncherId::Steam {
         if let (Some(app_id), Some(args)) = (game.steam_app_id, game.launch_args.as_ref()) {

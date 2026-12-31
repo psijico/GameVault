@@ -1,8 +1,10 @@
 use once_cell::sync::Lazy;
 use regex::Regex;
+use serde::Deserialize;
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
-use std::fs;
+use std::fs::{self, File};
+use std::io::BufReader;
 #[cfg(windows)]
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
@@ -13,7 +15,7 @@ use unicode_normalization::UnicodeNormalization;
 use winreg::enums::{HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE};
 #[cfg(windows)]
 use winreg::RegKey;
-use crate::core::types::{now_ms, AppSettings, GameEntry, LauncherId, ScanProgress};
+use crate::core::types::{now_ms, AppSettings, GameEntry, LauncherId, ScanProgress, VortexInfo};
 
 #[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
@@ -581,7 +583,7 @@ fn scan_steam() -> Vec<GameEntry> {
                 added_at: now_ms(),
                 last_launched_at: None,
                 local_icon_path: None,
-                metadata: None, notes: None,
+                metadata: None, notes: None, vortex: None,
             });
         }
     }
@@ -649,7 +651,7 @@ fn scan_ea() -> Vec<GameEntry> {
             added_at: now_ms(),
             last_launched_at: None,
             local_icon_path: None,
-            metadata: None, notes: None,
+            metadata: None, notes: None, vortex: None,
         });
     };
 
@@ -765,7 +767,7 @@ fn scan_ubisoft() -> Vec<GameEntry> {
                 added_at: now_ms(),
                 last_launched_at: None,
                 local_icon_path: None,
-                metadata: None, notes: None,
+                metadata: None, notes: None, vortex: None,
             });
         }
     }
@@ -842,7 +844,7 @@ fn scan_epic() -> Vec<GameEntry> {
             added_at: now_ms(),
             last_launched_at: None,
             local_icon_path: None,
-            metadata: None, notes: None,
+            metadata: None, notes: None, vortex: None,
         });
     }
     games
@@ -897,7 +899,7 @@ fn scan_gog() -> Vec<GameEntry> {
                 added_at: now_ms(),
                 last_launched_at: None,
                 local_icon_path: None,
-                metadata: None, notes: None,
+                metadata: None, notes: None, vortex: None,
             });
         }
     }
@@ -969,7 +971,7 @@ fn scan_battlenet() -> Vec<GameEntry> {
                 added_at: now_ms(),
                 last_launched_at: None,
                 local_icon_path: None,
-                metadata: None, notes: None,
+                metadata: None, notes: None, vortex: None,
             });
         }
     }
@@ -1035,7 +1037,7 @@ fn scan_riot() -> Vec<GameEntry> {
             added_at: now_ms(),
             last_launched_at: None,
             local_icon_path: None,
-            metadata: None, notes: None,
+            metadata: None, notes: None, vortex: None,
         });
     }
     games
@@ -1170,7 +1172,7 @@ fn scan_xbox() -> Vec<GameEntry> {
                 added_at: now_ms(),
                 last_launched_at: None,
                 local_icon_path: icon_path.map(|p| p.to_string_lossy().to_string()),
-                metadata: None, notes: None,
+                metadata: None, notes: None, vortex: None,
             }
         })
         .collect()
@@ -1258,6 +1260,7 @@ fn scan_heroic() -> Vec<GameEntry> {
                         last_launched_at: None,
                         local_icon_path: None,
                         metadata: None,
+                        vortex: None,
                     });
                 }
             }
@@ -1345,6 +1348,7 @@ fn scan_heroic() -> Vec<GameEntry> {
                             last_launched_at: None,
                             local_icon_path: None,
                             metadata: None,
+                            vortex: None,
                         });
                     }
                 }
@@ -1426,6 +1430,7 @@ fn scan_heroic() -> Vec<GameEntry> {
                         last_launched_at: None,
                         local_icon_path: None,
                         metadata: None,
+                        vortex: None,
                     });
                 }
             }
@@ -1488,6 +1493,7 @@ fn scan_heroic() -> Vec<GameEntry> {
                             last_launched_at: None,
                             local_icon_path: None,
                             metadata: None,
+                            vortex: None,
                         });
                     }
                 }
@@ -1618,6 +1624,7 @@ fn scan_lutris() -> Vec<GameEntry> {
                 last_launched_at: None,
                 local_icon_path: None,
                 metadata: None,
+                vortex: None,
             });
         }
     }
@@ -1697,6 +1704,7 @@ fn scan_bottles() -> Vec<GameEntry> {
                                 last_launched_at: None,
                                 local_icon_path: None,
                                 metadata: None,
+                                vortex: None,
                             });
                         }
                     }
@@ -2029,7 +2037,7 @@ fn scan_custom_folders(
             added_at: now_ms(),
             last_launched_at: None,
             local_icon_path: None,
-            metadata: None, notes: None,
+            metadata: None, notes: None, vortex: None,
         });
     };
 
@@ -2151,13 +2159,173 @@ fn scan_custom_folders(
                     added_at: now_ms(),
                     last_launched_at: None,
                     local_icon_path: local_art,
-                    metadata: None, notes: None,
+                    metadata: None, notes: None, vortex: None,
                 });
             }
         }
     }
 
     games
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct VortexDeploymentManifest {
+    game_id: Option<String>,
+    #[serde(default)]
+    files: Vec<VortexDeploymentFile>,
+}
+
+#[derive(Deserialize)]
+struct VortexDeploymentFile {
+    #[serde(default)]
+    source: String,
+}
+
+const VORTEX_SKIP_DIRS: &[&str] = &[
+    "meshes",
+    "textures",
+    "sound",
+    "sounds",
+    "music",
+    "video",
+    "videos",
+    "movies",
+    "shaders",
+    "scripts",
+    "interface",
+    "strings",
+    "seq",
+    "facegen",
+    "lodsettings",
+    "grass",
+    "logs",
+    "cache",
+    "_commonredist",
+    "redist",
+    "directx",
+    ".git",
+    "saves",
+    "screenshots",
+    "crashdumps",
+    "easyanticheat",
+    "battleye",
+];
+
+const VORTEX_LOADERS: &[(&str, &str)] = &[
+    ("skse64_loader.exe", "SKSE64"),
+    ("sksevr_loader.exe", "SKSEVR"),
+    ("skse_loader.exe", "SKSE"),
+    ("f4se_loader.exe", "F4SE"),
+    ("f4sevr_loader.exe", "F4SEVR"),
+    ("sfse_loader.exe", "SFSE"),
+    ("nvse_loader.exe", "NVSE"),
+    ("fose_loader.exe", "FOSE"),
+    ("obse_loader.exe", "OBSE"),
+    ("mwse_loader.exe", "MWSE"),
+];
+
+pub fn detect_vortex_in_dir(install_dir: &Path) -> Option<VortexInfo> {
+    if !install_dir.is_dir() {
+        return None;
+    }
+
+    let mut stack = vec![(install_dir.to_path_buf(), 0u32)];
+    let mut found_any = false;
+    let mut detected_game_id: Option<String> = None;
+    let mut unique_sources: HashSet<String> = HashSet::new();
+
+    while let Some((cur, depth)) = stack.pop() {
+        if depth > 4 {
+            continue;
+        }
+        let Ok(rd) = fs::read_dir(&cur) else {
+            continue;
+        };
+        for entry in rd.flatten() {
+            let path = entry.path();
+            let name_low = entry.file_name().to_string_lossy().to_lowercase();
+            if path.is_dir() {
+                if depth < 4 && !VORTEX_SKIP_DIRS.contains(&name_low.as_str()) {
+                    stack.push((path, depth + 1));
+                }
+            } else if name_low.starts_with("vortex.deployment") {
+                found_any = true;
+                if name_low.ends_with(".json") {
+                    if let Ok(file) = File::open(&path) {
+                        let reader = BufReader::new(file);
+                        if let Ok(manifest) =
+                            serde_json::from_reader::<_, VortexDeploymentManifest>(reader)
+                        {
+                            if detected_game_id.is_none() {
+                                if let Some(gid) = manifest.game_id.filter(|s| !s.trim().is_empty())
+                                {
+                                    detected_game_id = Some(gid);
+                                }
+                            }
+                            for f in manifest.files {
+                                let src = f.source.trim();
+                                if !src.is_empty() {
+                                    unique_sources.insert(src.to_string());
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if !found_any {
+        return None;
+    }
+
+    let mut loader_path: Option<String> = None;
+    let mut loader_label: Option<String> = None;
+    let search_dirs = [
+        install_dir.to_path_buf(),
+        install_dir.join("bin"),
+        install_dir.join("bin").join("x64"),
+    ];
+    'outer: for (exe_name, label) in VORTEX_LOADERS {
+        for dir in &search_dirs {
+            let cand = dir.join(exe_name);
+            if cand.is_file() {
+                loader_path = Some(cand.to_string_lossy().to_string());
+                loader_label = Some((*label).to_string());
+                break 'outer;
+            }
+        }
+    }
+
+    Some(VortexInfo {
+        game_id: detected_game_id.unwrap_or_else(|| "vortex".to_string()),
+        mod_count: unique_sources.len(),
+        loader_path,
+        loader_label,
+        launch_modded: true,
+    })
+}
+
+pub fn enrich_vortex_games(games: &mut [GameEntry]) -> usize {
+    let mut changed = 0usize;
+    for game in games.iter_mut() {
+        let next = game
+            .install_dir
+            .as_deref()
+            .and_then(|d| detect_vortex_in_dir(Path::new(d)))
+            .map(|mut info| {
+                if let Some(ref prev) = game.vortex {
+                    info.launch_modded = prev.launch_modded;
+                }
+                info
+            });
+        if game.vortex != next {
+            game.vortex = next;
+            changed += 1;
+        }
+    }
+    changed
 }
 
 pub async fn run_auto_scan<F>(settings: &AppSettings, mut on_progress: F) -> Vec<GameEntry>
@@ -2264,6 +2432,23 @@ where
                 }
             }
         }
+    }
+
+    if settings.is_launcher_enabled(LauncherId::Vortex) && !games.is_empty() {
+        on_progress(ScanProgress {
+            phase: "scanning".to_string(),
+            launcher: Some("vortex".to_string()),
+            found_count: games.len(),
+            enriched_count: 0,
+            total_to_enrich: 0,
+            message: "Checking Vortex mod deployments...".to_string(),
+        });
+        return tokio::task::spawn_blocking(move || {
+            enrich_vortex_games(&mut games);
+            games
+        })
+        .await
+        .unwrap_or_default();
     }
 
     games

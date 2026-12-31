@@ -51,6 +51,17 @@ const IGNORED_PROCS: &[&str] = &[
     "beservice.exe",
     "beclient.exe",
     "battleye.exe",
+    // Transient script-extender loaders that hand off to the actual game .exe
+    "skse64_loader.exe",
+    "sksevr_loader.exe",
+    "skse_loader.exe",
+    "f4se_loader.exe",
+    "f4sevr_loader.exe",
+    "sfse_loader.exe",
+    "nvse_loader.exe",
+    "fose_loader.exe",
+    "obse_loader.exe",
+    "mwse_loader.exe",
 ];
 
 fn normalize_path_prefix(p: &str) -> String {

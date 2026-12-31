@@ -20,8 +20,8 @@ use tokio::task::JoinSet;
 
 use crate::core::compatibility::{evaluate_can_run, CanRunVerdict, CheckStatus};
 use crate::core::launcher::{
-    create_desktop_shortcut, launch_game, open_directory_path, open_external, open_folder,
-    split_launch_args, uninstall_game,
+    create_desktop_shortcut, launch_game_with_mode, launch_vortex, open_directory_path,
+    open_external, open_folder, split_launch_args, uninstall_game,
 };
 use crate::core::metadata::{
     cache_entry_is_fresh, fetch_gog_metadata, fetch_metadata_for_game, fetch_steam_metadata,
@@ -30,12 +30,13 @@ use crate::core::metadata::{
     ASSETS_VERSION,
 };
 use crate::core::playtime::PlaytimeTracker;
-use crate::core::scanners::{normalize_game_key, run_auto_scan};
+use crate::core::scanners::{enrich_vortex_games, normalize_game_key, run_auto_scan};
 use crate::core::storage::{MetadataCacheEntry, Storage};
 use crate::core::system_info::{calculate_directory_size, get_system_specs};
 use crate::core::types::{
     format_bytes, format_number, now_ms, AccentTheme, AppSettings, CatalogSearchResult, GameEntry,
     GameMetadata, LauncherId, MetadataSource, PlaySession, ReviewFilter, ScanProgress, SystemSpecs,
+    VortexInfo,
 };
 use crate::core::updater::{
     check_for_update, check_for_update_against, cleanup_old_binary, download_and_install_update,
@@ -144,6 +145,7 @@ enum BgEvent {
     ScanFinished(String),
     CatalogResults(Vec<CatalogSearchResult>),
     SizesDone(usize),
+    VortexDetected(Vec<(String, Option<VortexInfo>)>),
     UpdateCheckDone {
         update: Option<ReleaseUpdate>,
         manual: bool,
@@ -530,6 +532,9 @@ impl GameVaultApp {
         if app.settings.check_updates_on_startup {
             app.spawn_check_updates(false);
         }
+        if app.settings.is_launcher_enabled(LauncherId::Vortex) && !app.games.is_empty() {
+            app.spawn_vortex_detect();
+        }
         if app.games.is_empty() {
             app.spawn_scan();
         } else if app.games.iter().any(|g| {
@@ -642,6 +647,9 @@ impl GameVaultApp {
                     counts.recent += 1;
                 }
                 *counts.launchers.entry(g.launcher).or_insert(0) += 1;
+                if g.vortex.is_some() && g.launcher != LauncherId::Vortex {
+                    *counts.launchers.entry(LauncherId::Vortex).or_insert(0) += 1;
+                }
                 if let Some(cols) = &g.collections {
                     for c in cols {
                         *counts.collections.entry(c.clone()).or_insert(0) += 1;
@@ -661,7 +669,10 @@ impl GameVaultApp {
                             .map(|c| c.iter().any(|x| x == name))
                             .unwrap_or(false)
                 }
-                Scope::Launcher(l) => !is_hidden && g.launcher == *l,
+                Scope::Launcher(l) => {
+                    !is_hidden
+                        && (g.launcher == *l || (*l == LauncherId::Vortex && g.vortex.is_some()))
+                }
             };
             if !scope_ok {
                 continue;
@@ -788,6 +799,30 @@ impl GameVaultApp {
         }
     }
 
+    fn spawn_vortex_detect(&mut self) {
+        let mut snapshot = self.games.clone();
+        let tx = self.tx.clone();
+        let ctx = self.egui_ctx.clone();
+        self.rt.spawn_blocking(move || {
+            let before: HashMap<String, Option<VortexInfo>> = snapshot
+                .iter()
+                .map(|g| (g.id.clone(), g.vortex.clone()))
+                .collect();
+            let changed = enrich_vortex_games(&mut snapshot);
+            if changed > 0 {
+                let updates: Vec<(String, Option<VortexInfo>)> = snapshot
+                    .into_iter()
+                    .filter(|g| before.get(&g.id).and_then(|v| v.as_ref()) != g.vortex.as_ref())
+                    .map(|g| (g.id, g.vortex))
+                    .collect();
+                if !updates.is_empty() {
+                    let _ = tx.send(BgEvent::VortexDetected(updates));
+                    ctx.request_repaint();
+                }
+            }
+        });
+    }
+
     fn spawn_refresh_specs(&mut self) {
         self.is_refreshing_specs = true;
         let tx = self.tx.clone();
@@ -839,6 +874,9 @@ impl GameVaultApp {
                     g.size_bytes = g.size_bytes.or(prev.size_bytes);
                     g.notes = prev.notes;
                     g.hidden = prev.hidden;
+                    if let (Some(ref mut cur_v), Some(ref prev_v)) = (&mut g.vortex, &prev.vortex) {
+                        cur_v.launch_modded = prev_v.launch_modded;
+                    }
                     if prev.launch_args.is_some() {
                         g.launch_args = prev.launch_args;
                     }
@@ -1078,6 +1116,7 @@ impl GameVaultApp {
                 is_tool: Some(false),
                 hidden: None,
                 notes: None,
+                vortex: None,
                 added_at: now_ms(),
                 last_launched_at: None,
                 local_icon_path: None,
@@ -1114,20 +1153,54 @@ impl GameVaultApp {
     }
 
     fn launch_and_track(&mut self, game_id: &str) {
+        self.launch_and_track_with_mode(game_id, false, false);
+    }
+
+    fn launch_and_track_with_mode(
+        &mut self,
+        game_id: &str,
+        force_vanilla: bool,
+        force_modded: bool,
+    ) {
         let Some(idx) = self.games.iter().position(|g| g.id == game_id) else {
             return;
         };
-        let res = launch_game(&self.games[idx]);
+        let res = if force_modded {
+            let mut copy = self.games[idx].clone();
+            if let Some(ref mut vx) = copy.vortex {
+                vx.launch_modded = true;
+            }
+            launch_game_with_mode(&copy, false)
+        } else {
+            launch_game_with_mode(&self.games[idx], force_vanilla)
+        };
         if res.ok {
             let title = self.games[idx].title.clone();
+            let vortex_loader = res
+                .method
+                .as_deref()
+                .and_then(|m| m.strip_prefix("vortex:"))
+                .map(|s| s.to_string());
+            let track_pid = if vortex_loader.is_some() {
+                None
+            } else {
+                res.pid
+            };
             self.games[idx].last_launched_at = Some(now_ms());
-            if let Some((eid, sess)) = self.playtime.start(&self.games[idx], res.pid) {
+            if let Some((eid, sess)) = self.playtime.start(&self.games[idx], track_pid) {
                 self.record_session(&eid, sess);
             } else {
                 self.save_library_async();
             }
             self.view_dirty = true;
-            self.push_toast(format!("Launching {title}..."), false);
+            let msg = if let Some(loader) = vortex_loader {
+                format!("Launching {title} via {loader} (Vortex)...")
+            } else if force_vanilla {
+                format!("Launching {title} (Vanilla)...")
+            } else {
+                format!("Launching {title}...")
+            };
+            self.push_toast(msg, false);
         } else {
             self.push_toast(
                 res.error.unwrap_or_else(|| "Failed to launch".to_string()),
@@ -1320,6 +1393,21 @@ impl GameVaultApp {
                     if let Some(ref mut m) = self.search_modal {
                         m.results = res;
                         m.searching = false;
+                    }
+                }
+                BgEvent::VortexDetected(updates) => {
+                    let mut any = false;
+                    for (gid, info) in updates {
+                        if let Some(g) = self.games.iter_mut().find(|g| g.id == gid) {
+                            if g.vortex != info {
+                                g.vortex = info;
+                                any = true;
+                            }
+                        }
+                    }
+                    if any {
+                        dirty = true;
+                        self.save_library_async();
                     }
                 }
                 BgEvent::SizesDone(count) => {
@@ -3223,6 +3311,9 @@ impl GameVaultApp {
         let collections_list = self.settings.collections.clone();
         let mut select_id = None;
         let mut launch_id = None;
+        let mut launch_modded_id = None;
+        let mut launch_vanilla_id = None;
+        let mut open_vortex_req = false;
         let mut folder_game: Option<GameEntry> = None;
         let mut ctx_fav_id = None;
         let mut ctx_hide_id = None;
@@ -3417,8 +3508,9 @@ impl GameVaultApp {
                                 );
                             }
 
-                            // Mode badge (Multiplayer / Zombies)
+                            // Mode badge (Multiplayer / Zombies) & Vortex badge
                             let tl = game.title.to_lowercase();
+                            let mut has_mode_badge = false;
                             if let Some((lbl, col)) = if tl.contains("multiplayer") {
                                 Some(("MULTIPLAYER", ACCENT_SKY))
                             } else if tl.contains("zombies") {
@@ -3426,6 +3518,7 @@ impl GameVaultApp {
                             } else {
                                 None
                             } {
+                                has_mode_badge = true;
                                 let m_galley = ui.painter().layout_no_wrap(
                                     lbl.to_string(),
                                     FontId::proportional(10.0),
@@ -3452,6 +3545,55 @@ impl GameVaultApp {
                                     lbl,
                                     FontId::proportional(10.0),
                                     col,
+                                );
+                            }
+                            if let Some(ref vx) = game.vortex {
+                                let vx_col = rgb(217, 143, 64);
+                                let vx_lbl = if vx.launch_modded {
+                                    if let Some(ref l) = vx.loader_label {
+                                        format!("VORTEX · {l}")
+                                    } else if vx.mod_count > 0 {
+                                        format!("VORTEX · {} MODS", vx.mod_count)
+                                    } else {
+                                        "VORTEX".to_string()
+                                    }
+                                } else if vx.mod_count > 0 {
+                                    format!("VORTEX · {} MODS", vx.mod_count)
+                                } else {
+                                    "VORTEX".to_string()
+                                };
+                                let v_galley = ui.painter().layout_no_wrap(
+                                    vx_lbl.clone(),
+                                    FontId::proportional(10.0),
+                                    vx_col,
+                                );
+                                let vy = if has_mode_badge {
+                                    poster_rect.bottom() - 52.0
+                                } else {
+                                    poster_rect.bottom() - 28.0
+                                };
+                                let v_w = (v_galley.size().x + 14.0).min((card_w - 16.0).max(40.0));
+                                let v_rect = Rect::from_min_size(
+                                    egui::pos2(poster_rect.left() + 8.0, vy),
+                                    Vec2::new(v_w, 20.0),
+                                );
+                                ui.painter().rect_filled(
+                                    v_rect,
+                                    CornerRadius::same(6),
+                                    rgba(9, 11, 16, 224),
+                                );
+                                ui.painter().rect_stroke(
+                                    v_rect,
+                                    CornerRadius::same(6),
+                                    Stroke::new(1.0_f32, rgba(vx_col.r(), vx_col.g(), vx_col.b(), 125)),
+                                    StrokeKind::Inside,
+                                );
+                                ui.painter().text(
+                                    v_rect.center(),
+                                    egui::Align2::CENTER_CENTER,
+                                    vx_lbl,
+                                    FontId::proportional(10.0),
+                                    vx_col,
                                 );
                             }
 
@@ -3583,6 +3725,22 @@ impl GameVaultApp {
                                     launch_id = Some(game.id.clone());
                                     ui.close_menu();
                                 }
+                                if let Some(ref vx) = game.vortex {
+                                    if let Some(ref lbl) = vx.loader_label {
+                                        if ui.button(format!("Play Modded ({lbl})")).clicked() {
+                                            launch_modded_id = Some(game.id.clone());
+                                            ui.close_menu();
+                                        }
+                                        if ui.button("Play Vanilla").clicked() {
+                                            launch_vanilla_id = Some(game.id.clone());
+                                            ui.close_menu();
+                                        }
+                                    }
+                                    if ui.button("Open Vortex").clicked() {
+                                        open_vortex_req = true;
+                                        ui.close_menu();
+                                    }
+                                }
                                 if ui.button("View Details").clicked() {
                                     select_id = Some(game.id.clone());
                                     ui.close_menu();
@@ -3660,6 +3818,20 @@ impl GameVaultApp {
         }
         if let Some(id) = launch_id {
             self.launch_and_track(&id);
+        } else if let Some(id) = launch_modded_id {
+            self.launch_and_track_with_mode(&id, false, true);
+        } else if let Some(id) = launch_vanilla_id {
+            self.launch_and_track_with_mode(&id, true, false);
+        } else if open_vortex_req {
+            let r = launch_vortex();
+            self.push_toast(
+                if r.ok {
+                    "Opening Vortex...".to_string()
+                } else {
+                    r.error.unwrap_or_else(|| "Could not open Vortex".to_string())
+                },
+                !r.ok,
+            );
         } else if let Some(g) = folder_game {
             if !open_folder(&g) {
                 self.push_toast("Install folder not found on disk", true);
@@ -3752,6 +3924,10 @@ impl GameVaultApp {
         let accent = self.accent();
 
         let mut action_launch = false;
+        let mut action_launch_alt_vanilla = false;
+        let mut action_launch_alt_modded = false;
+        let mut action_toggle_vortex_default = false;
+        let mut action_open_vortex = false;
         let mut action_fav = false;
         let mut action_hide = false;
         let mut action_folder = false;
@@ -3817,6 +3993,18 @@ impl GameVaultApp {
                                         .color(ACCENT_VIOLET),
                                 );
                             }
+                            if let Some(ref vx) = game.vortex {
+                                let vx_txt = if vx.mod_count > 0 {
+                                    format!("|  Vortex ({} mods)", vx.mod_count)
+                                } else {
+                                    "|  Vortex Modded".to_string()
+                                };
+                                ui.label(
+                                    RichText::new(vx_txt)
+                                        .size(13.5)
+                                        .color(rgb(217, 143, 64)),
+                                );
+                            }
                             if let Some(sz) = game.size_bytes {
                                 ui.label(
                                     RichText::new(format!("|  {}", format_bytes(sz)))
@@ -3858,10 +4046,17 @@ impl GameVaultApp {
 
                         ui.add_space(14.0);
                         ui.horizontal_wrapped(|ui| {
+                            let primary_play_lbl = match game.vortex.as_ref() {
+                                Some(vx) if vx.launch_modded => match vx.loader_label.as_deref() {
+                                    Some(lbl) => format!("  Play ({lbl})  "),
+                                    None => "  Play Now  ".to_string(),
+                                },
+                                _ => "  Play Now  ".to_string(),
+                            };
                             if ui
                                 .add(
                                     egui::Button::new(
-                                        RichText::new("  Play Now  ")
+                                        RichText::new(primary_play_lbl)
                                             .size(13.5)
                                             .strong()
                                             .color(BG_DARK),
@@ -3873,6 +4068,54 @@ impl GameVaultApp {
                                 .clicked()
                             {
                                 action_launch = true;
+                            }
+                            if let Some(ref vx) = game.vortex {
+                                let vx_col = rgb(217, 143, 64);
+                                if let Some(ref lbl) = vx.loader_label {
+                                    if vx.launch_modded {
+                                        if ui.button("Play Vanilla").clicked() {
+                                            action_launch_alt_vanilla = true;
+                                        }
+                                    } else if ui.button(format!("Play ({lbl})")).clicked() {
+                                        action_launch_alt_modded = true;
+                                    }
+                                    let def_lbl = if vx.launch_modded {
+                                        format!("Default: {lbl}")
+                                    } else {
+                                        "Default: Vanilla".to_string()
+                                    };
+                                    if ui
+                                        .add(
+                                            egui::Button::new(
+                                                RichText::new(def_lbl).size(12.0).color(vx_col),
+                                            )
+                                            .fill(rgba(vx_col.r(), vx_col.g(), vx_col.b(), 20))
+                                            .stroke(Stroke::new(
+                                                1.0_f32,
+                                                rgba(vx_col.r(), vx_col.g(), vx_col.b(), 80),
+                                            )),
+                                        )
+                                        .on_hover_text("Toggle default launch mode for Play buttons")
+                                        .clicked()
+                                    {
+                                        action_toggle_vortex_default = true;
+                                    }
+                                }
+                                if ui
+                                    .add(
+                                        egui::Button::new(
+                                            RichText::new("Open Vortex").color(vx_col),
+                                        )
+                                        .fill(rgba(vx_col.r(), vx_col.g(), vx_col.b(), 18))
+                                        .stroke(Stroke::new(
+                                            1.0_f32,
+                                            rgba(vx_col.r(), vx_col.g(), vx_col.b(), 70),
+                                        )),
+                                    )
+                                    .clicked()
+                                {
+                                    action_open_vortex = true;
+                                }
                             }
                             if ui
                                 .add(
@@ -4407,6 +4650,39 @@ impl GameVaultApp {
         }
         if action_launch {
             self.launch_and_track(&game.id);
+        }
+        if action_launch_alt_vanilla {
+            self.launch_and_track_with_mode(&game.id, true, false);
+        }
+        if action_launch_alt_modded {
+            self.launch_and_track_with_mode(&game.id, false, true);
+        }
+        if action_toggle_vortex_default {
+            if let Some(g) = self.games.iter_mut().find(|g| g.id == game.id) {
+                if let Some(ref mut vx) = g.vortex {
+                    vx.launch_modded = !vx.launch_modded;
+                    let msg = if vx.launch_modded {
+                        let lbl = vx.loader_label.as_deref().unwrap_or("Modded");
+                        format!("Default launch set to {lbl}")
+                    } else {
+                        "Default launch set to Vanilla".to_string()
+                    };
+                    self.view_dirty = true;
+                    self.save_library_async();
+                    self.push_toast(msg, false);
+                }
+            }
+        }
+        if action_open_vortex {
+            let r = launch_vortex();
+            self.push_toast(
+                if r.ok {
+                    "Opening Vortex...".to_string()
+                } else {
+                    r.error.unwrap_or_else(|| "Could not open Vortex".to_string())
+                },
+                !r.ok,
+            );
         }
         if action_fav {
             if let Some(g) = self.games.iter_mut().find(|g| g.id == game.id) {
@@ -5555,6 +5831,7 @@ impl GameVaultApp {
                     is_tool: Some(false),
                     hidden: None,
                     notes: None,
+                    vortex: None,
                     added_at: now_ms(),
                     last_launched_at: None,
                     local_icon_path: cover,

@@ -16,11 +16,12 @@ pub enum LauncherId {
     Xbox,
     Riot,
     Emulator,
+    Vortex,
     Custom,
 }
 
 impl LauncherId {
-    pub const ALL: [LauncherId; 13] = [
+    pub const ALL: [LauncherId; 14] = [
         LauncherId::Steam,
         LauncherId::Heroic,
         LauncherId::Lutris,
@@ -33,6 +34,7 @@ impl LauncherId {
         LauncherId::Xbox,
         LauncherId::Riot,
         LauncherId::Emulator,
+        LauncherId::Vortex,
         LauncherId::Custom,
     ];
 
@@ -49,6 +51,7 @@ impl LauncherId {
                 LauncherId::Xbox,
                 LauncherId::Riot,
                 LauncherId::Emulator,
+                LauncherId::Vortex,
                 LauncherId::Custom,
             ]
         }
@@ -62,6 +65,7 @@ impl LauncherId {
                 LauncherId::Epic,
                 LauncherId::Gog,
                 LauncherId::Emulator,
+                LauncherId::Vortex,
                 LauncherId::Custom,
             ]
         }
@@ -81,6 +85,7 @@ impl LauncherId {
             LauncherId::Xbox => "xbox",
             LauncherId::Riot => "riot",
             LauncherId::Emulator => "emulator",
+            LauncherId::Vortex => "vortex",
             LauncherId::Custom => "custom",
         }
     }
@@ -99,6 +104,7 @@ impl LauncherId {
             LauncherId::Xbox => "Xbox / MS Store",
             LauncherId::Riot => "Riot Games",
             LauncherId::Emulator => "Emulators & ROMs",
+            LauncherId::Vortex => "Vortex Mods",
             LauncherId::Custom => "PC / Local Games",
         }
     }
@@ -117,6 +123,7 @@ impl LauncherId {
             LauncherId::Xbox => "Xbox",
             LauncherId::Riot => "Riot",
             LauncherId::Emulator => "Emulator",
+            LauncherId::Vortex => "Vortex",
             LauncherId::Custom => "Local PC",
         }
     }
@@ -135,6 +142,7 @@ impl LauncherId {
             LauncherId::Xbox => [82, 176, 67],
             LauncherId::Riot => [255, 70, 85],
             LauncherId::Emulator => [168, 85, 247],
+            LauncherId::Vortex => [217, 143, 64],
             LauncherId::Custom => [245, 158, 11],
         }
     }
@@ -376,6 +384,19 @@ pub struct GameMetadata {
     pub source: MetadataSource,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct VortexInfo {
+    pub game_id: String,
+    pub mod_count: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub loader_path: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub loader_label: Option<String>,
+    #[serde(default = "default_true")]
+    pub launch_modded: bool,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct GameEntry {
@@ -416,6 +437,8 @@ pub struct GameEntry {
     pub hidden: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub notes: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vortex: Option<VortexInfo>,
     pub added_at: u64,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub last_launched_at: Option<u64>,
