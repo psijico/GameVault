@@ -1900,6 +1900,253 @@ fn draw_folder_icon(painter: &egui::Painter, center: egui::Pos2, color: Color32)
     );
 }
 
+fn append_inline_md(job: &mut egui::text::LayoutJob, text: &str, base_color: Color32, size: f32) {
+    let normal_fmt = egui::TextFormat {
+        font_id: FontId::proportional(size),
+        color: base_color,
+        ..Default::default()
+    };
+    let bold_fmt = egui::TextFormat {
+        font_id: FontId::proportional(size),
+        color: Color32::WHITE,
+        ..Default::default()
+    };
+    let code_fmt = egui::TextFormat {
+        font_id: FontId::monospace((size - 1.0).max(10.0)),
+        color: ACCENT_SKY,
+        background: rgba(56, 189, 248, 22),
+        ..Default::default()
+    };
+
+    let bytes = text.as_bytes();
+    let mut i = 0;
+    let mut plain_start = 0;
+    while i < bytes.len() {
+        if i + 1 < bytes.len() && bytes[i] == b'*' && bytes[i + 1] == b'*' {
+            if let Some(rel_end) = text[i + 2..].find("**") {
+                if rel_end > 0 {
+                    if i > plain_start {
+                        job.append(&text[plain_start..i], 0.0, normal_fmt.clone());
+                    }
+                    let inner = &text[i + 2..i + 2 + rel_end];
+                    job.append(inner, 0.0, bold_fmt.clone());
+                    i = i + 2 + rel_end + 2;
+                    plain_start = i;
+                    continue;
+                }
+            }
+        } else if bytes[i] == b'`' {
+            if let Some(rel_end) = text[i + 1..].find('`') {
+                if rel_end > 0 {
+                    if i > plain_start {
+                        job.append(&text[plain_start..i], 0.0, normal_fmt.clone());
+                    }
+                    let inner = &text[i + 1..i + 1 + rel_end];
+                    job.append(inner, 0.0, code_fmt.clone());
+                    i = i + 1 + rel_end + 1;
+                    plain_start = i;
+                    continue;
+                }
+            }
+        }
+        let ch_len = text[i..].chars().next().map(|c| c.len_utf8()).unwrap_or(1);
+        i += ch_len;
+    }
+    if plain_start < bytes.len() {
+        job.append(&text[plain_start..], 0.0, normal_fmt);
+    }
+}
+
+fn render_release_notes(ui: &mut egui::Ui, body: &str, accent: Color32) {
+    let mut in_code = false;
+    let mut code_lines: Vec<&str> = Vec::new();
+    let mut first_block = true;
+
+    let flush_code_block = |ui: &mut egui::Ui, lines: &mut Vec<&str>| {
+        if lines.is_empty() {
+            return;
+        }
+        let code_text = lines.join("\n");
+        lines.clear();
+        egui::Frame::new()
+            .fill(rgba(0, 0, 0, 115))
+            .stroke(Stroke::new(1.0_f32, rgba(255, 255, 255, 18)))
+            .corner_radius(CornerRadius::same(7))
+            .inner_margin(Margin::symmetric(10, 8))
+            .show(ui, |ui| {
+                ScrollArea::horizontal()
+                    .id_salt(ui.id().with(("rn_code", code_text.len())))
+                    .auto_shrink([false, true])
+                    .show(ui, |ui| {
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new(code_text)
+                                    .font(FontId::monospace(11.0))
+                                    .color(TEXT_MUTED),
+                            )
+                            .extend(),
+                        );
+                    });
+            });
+        ui.add_space(6.0);
+    };
+
+    for raw_line in body.lines() {
+        let trimmed = raw_line.trim();
+        if trimmed.starts_with("```") {
+            if in_code {
+                in_code = false;
+                flush_code_block(ui, &mut code_lines);
+                first_block = false;
+            } else {
+                in_code = true;
+                code_lines.clear();
+            }
+            continue;
+        }
+        if in_code {
+            code_lines.push(raw_line.trim_end());
+            continue;
+        }
+        if trimmed.is_empty() {
+            continue;
+        }
+
+        if let Some(h) = trimmed.strip_prefix("## ") {
+            if !first_block {
+                ui.add_space(6.0);
+            }
+            ui.label(
+                RichText::new(h.trim())
+                    .size(14.5)
+                    .strong()
+                    .color(Color32::WHITE),
+            );
+            ui.add_space(4.0);
+            first_block = false;
+            continue;
+        }
+
+        if let Some(h) = trimmed.strip_prefix("### ") {
+            let title = h.trim();
+            let low = title.to_lowercase();
+            let is_sha = low.contains("checksum") || low.contains("sha");
+            if is_sha {
+                if !first_block {
+                    ui.add_space(6.0);
+                    let avail = ui.available_width().max(1.0);
+                    let (sep_rect, _) =
+                        ui.allocate_exact_size(Vec2::new(avail, 1.0), egui::Sense::hover());
+                    ui.painter().rect_filled(
+                        sep_rect,
+                        CornerRadius::ZERO,
+                        rgba(255, 255, 255, 20),
+                    );
+                    ui.add_space(6.0);
+                }
+                ui.label(
+                    RichText::new(title.to_uppercase())
+                        .size(11.0)
+                        .strong()
+                        .color(TEXT_MUTED),
+                );
+            } else {
+                if !first_block {
+                    ui.add_space(6.0);
+                }
+                ui.label(
+                    RichText::new(title.to_uppercase())
+                        .size(11.5)
+                        .strong()
+                        .color(accent),
+                );
+            }
+            ui.add_space(3.0);
+            first_block = false;
+            continue;
+        }
+
+        if trimmed.contains("Full Changelog") {
+            if let Some(url_start) = trimmed.find("https://") {
+                let url = trimmed[url_start..]
+                    .split_whitespace()
+                    .next()
+                    .unwrap_or("")
+                    .trim_end_matches([')', ']']);
+                if !url.is_empty() {
+                    let link_label = url
+                        .split("/compare/")
+                        .nth(1)
+                        .and_then(|cmp| cmp.split_once("..."))
+                        .map(|(a, b)| format!("{a} -> {b}"))
+                        .unwrap_or_else(|| "View full diff".to_string());
+                    ui.add_space(4.0);
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 6.0;
+                        ui.label(
+                            RichText::new("Full Changelog:")
+                                .size(12.0)
+                                .color(TEXT_MUTED),
+                        );
+                        let resp = ui.add(
+                            egui::Label::new(
+                                RichText::new(link_label)
+                                    .size(12.0)
+                                    .color(ACCENT_SKY)
+                                    .underline(),
+                            )
+                            .sense(egui::Sense::click()),
+                        );
+                        if resp.hovered() {
+                            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                        }
+                        if resp.on_hover_text(url).clicked() {
+                            let _ = open_external(url);
+                        }
+                    });
+                    ui.add_space(2.0);
+                    first_block = false;
+                    continue;
+                }
+            }
+        }
+
+        if let Some(item) = trimmed.strip_prefix("- ").or_else(|| trimmed.strip_prefix("* ")) {
+            ui.allocate_ui_with_layout(
+                Vec2::new(ui.available_width(), 0.0),
+                egui::Layout::left_to_right(egui::Align::TOP),
+                |ui| {
+                    ui.spacing_mut().item_spacing.x = 7.0;
+                    ui.label(
+                        RichText::new("•")
+                            .size(13.0)
+                            .strong()
+                            .color(ACCENT_EMERALD),
+                    );
+                    let mut job = egui::text::LayoutJob::default();
+                    job.wrap.max_width = ui.available_width().max(40.0);
+                    append_inline_md(&mut job, item.trim(), TEXT_SECONDARY, 12.5);
+                    ui.label(job);
+                },
+            );
+            ui.add_space(3.0);
+            first_block = false;
+            continue;
+        }
+
+        let mut job = egui::text::LayoutJob::default();
+        job.wrap.max_width = ui.available_width().max(40.0);
+        append_inline_md(&mut job, trimmed, TEXT_SECONDARY, 12.5);
+        ui.label(job);
+        ui.add_space(3.0);
+        first_block = false;
+    }
+
+    if in_code {
+        flush_code_block(ui, &mut code_lines);
+    }
+}
+
 fn draw_grid_density_icon(painter: &egui::Painter, center: egui::Pos2, size: GridSize, color: Color32) {
     let stroke = Stroke::new(1.25_f32, color);
     match size {
@@ -2944,15 +3191,28 @@ impl GameVaultApp {
             return;
         }
 
-        let card_w = match self.grid_size {
+        let min_card_w = match self.grid_size {
             GridSize::Compact => 154.0_f32,
             GridSize::Standard => 188.0_f32,
             GridSize::Large => 226.0_f32,
         };
         let spacing = 16.0_f32;
-        let avail_w = (ui.available_width() - 18.0).max(card_w);
-        let cols = ((avail_w + spacing) / (card_w + spacing)).floor().max(1.0) as usize;
+        let scroll_style = ui.spacing().scroll;
+        let scroll_reserve = if scroll_style.floating {
+            0.0
+        } else {
+            scroll_style.bar_width + scroll_style.bar_inner_margin + scroll_style.bar_outer_margin
+        };
+        let total_w = ui.available_width();
+        let content_w = (total_w - scroll_reserve).max(min_card_w);
+        let cols = ((content_w + spacing) / (min_card_w + spacing))
+            .floor()
+            .max(1.0) as usize;
         self.grid_cols = cols;
+        let card_w = ((content_w - spacing * cols.saturating_sub(1) as f32) / cols as f32)
+            .floor()
+            .max(min_card_w);
+        let row_w = card_w * cols as f32 + spacing * cols.saturating_sub(1) as f32;
         let poster_h = (card_w * 1.5).round();
         let footer_h = 88.0_f32;
         let card_h = poster_h + footer_h;
@@ -2979,7 +3239,13 @@ impl GameVaultApp {
                 for row_idx in row_range {
                     let start = row_idx * cols;
                     let end = (start + cols).min(self.filtered_indices.len());
+                    let inner_w = ui.available_width();
+                    let side_pad = ((inner_w - row_w) * 0.5).floor().max(0.0);
                     ui.horizontal(|ui| {
+                        if side_pad > 0.0 {
+                            ui.spacing_mut().item_spacing.x = 0.0;
+                            ui.add_space(side_pad);
+                        }
                         ui.spacing_mut().item_spacing.x = spacing;
                         for (col_off, &game_idx) in self.filtered_indices[start..end].iter().enumerate() {
                             let grid_pos = start + col_off;
@@ -6361,12 +6627,13 @@ impl GameVaultApp {
             keep_open = false;
         }
 
+        let accent = self.accent();
         let badge_ver = format!("v{}", upd.version);
         egui::Window::new("update_modal")
             .title_bar(false)
             .collapsible(false)
             .resizable(false)
-            .fixed_size(Vec2::new(560.0, 440.0))
+            .fixed_size(Vec2::new(600.0, 485.0))
             .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
             .frame(modal_window_frame())
             .show(ctx, |ui| {
@@ -6420,7 +6687,7 @@ impl GameVaultApp {
                     .show(ui, |ui| {
                         ScrollArea::vertical()
                             .id_salt("update_notes_scroll")
-                            .max_height(245.0)
+                            .max_height(285.0)
                             .auto_shrink([false, false])
                             .show(ui, |ui| {
                                 let body = if upd.notes.trim().is_empty() {
@@ -6428,7 +6695,7 @@ impl GameVaultApp {
                                 } else {
                                     upd.notes.trim()
                                 };
-                                ui.label(RichText::new(body).size(12.5).color(TEXT_SECONDARY));
+                                render_release_notes(ui, body, accent);
                             });
                     });
 

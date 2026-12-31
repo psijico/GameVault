@@ -168,21 +168,87 @@ jobs:
             gh release upload "${RELEASE_TAG}" release-assets/* --clobber
           else
             PREV_TAG=$(git describe --tags --abbrev=0 --match 'v*' "${RELEASE_TAG}^" 2>/dev/null || true)
-            if [ -n "$PREV_TAG" ]; then
-              CHANGES=$(git log --no-merges --pretty=format:"- %s (%h)" "${PREV_TAG}..${RELEASE_TAG}")
-            else
-              CHANGES=$(git log --no-merges -n 20 --pretty=format:"- %s (%h)" "${RELEASE_TAG}")
-            fi
-            if [ -z "$CHANGES" ]; then
-              CHANGES=$(git log --no-merges -n 1 --pretty=format:"- %s (%h)" "${RELEASE_TAG}")
-            fi
-            {
-              printf "## What's Changed\n\n%s\n" "$CHANGES"
-              if [ -n "$PREV_TAG" ]; then
-                printf "\n**Full Changelog**: https://github.com/%s/compare/%s...%s\n" "$GITHUB_REPOSITORY" "$PREV_TAG" "$RELEASE_TAG"
-              fi
-              printf "\n### SHA-256 Checksums\n\n\`\`\`\n%s\n\`\`\`\n" "$(cat release-assets/SHA256SUMS.txt)"
-            } > release-notes.md
+            export PREV_TAG RELEASE_TAG GITHUB_REPOSITORY
+            python3 - <<'PY'
+import os, re, subprocess
+
+prev_tag = os.environ.get("PREV_TAG", "").strip()
+release_tag = os.environ["RELEASE_TAG"].strip()
+repo = os.environ["GITHUB_REPOSITORY"].strip()
+
+def git_log(args):
+    out = subprocess.check_output(["git", "log", "--no-merges", "--pretty=format:%h%x1f%s"] + args, text=True)
+    return [line.split("\x1f", 1) for line in out.splitlines() if "\x1f" in line]
+
+if prev_tag:
+    commits = git_log([f"{prev_tag}..{release_tag}"])
+else:
+    commits = git_log(["-n", "20", release_tag])
+if not commits:
+    commits = git_log(["-n", "1", release_tag])
+
+features, fixes, improvements = [], [], []
+cc_re = re.compile(r"^([a-zA-Z]+)(?:\(([^)]+)\))?!?:\s*(.+)$")
+ver_tail_re = re.compile(r"\s*\(v\d+\.\d+\.\d+\)\s*$")
+
+scope_labels = {
+    "ui": "UI",
+    "ci": "CI",
+    "api": "API",
+    "os": "OS",
+    "ux": "UX",
+    "gpu": "GPU",
+    "rom": "ROMs",
+    "roms": "ROMs",
+    "steam": "Steam",
+    "linux": "Linux",
+    "windows": "Windows",
+}
+
+def fmt_scope(s):
+    key = s.strip().lower()
+    if key in scope_labels:
+        return scope_labels[key]
+    return key.replace("-", " ").replace("_", " ").capitalize()
+
+for sha, subj in commits:
+    m = cc_re.match(subj.strip())
+    if m:
+        ctype, scope, desc = m.group(1).lower(), m.group(2), m.group(3).strip()
+    else:
+        ctype, scope, desc = "other", None, subj.strip()
+    desc = ver_tail_re.sub("", desc).strip()
+    if desc:
+        desc = desc[0].upper() + desc[1:]
+    if scope:
+        bullet = f"- **{fmt_scope(scope)}:** {desc} (`{sha}`)"
+    else:
+        bullet = f"- {desc} (`{sha}`)"
+    if ctype == "feat":
+        features.append(bullet)
+    elif ctype == "fix":
+        fixes.append(bullet)
+    else:
+        improvements.append(bullet)
+
+parts = ["## What's Changed"]
+if features:
+    parts.append("### New Features\n\n" + "\n".join(features))
+if fixes:
+    parts.append("### Bug Fixes\n\n" + "\n".join(fixes))
+if improvements:
+    parts.append("### Improvements\n\n" + "\n".join(improvements))
+if prev_tag:
+    parts.append(f"**Full Changelog**: https://github.com/{repo}/compare/{prev_tag}...{release_tag}")
+
+with open("release-assets/SHA256SUMS.txt", "r", encoding="utf-8") as f:
+    checksums = f.read().strip()
+
+parts.append(f"### SHA-256 Checksums\n\n```\n{checksums}\n```")
+
+with open("release-notes.md", "w", encoding="utf-8") as f:
+    f.write("\n\n".join(parts) + "\n")
+PY
             gh release create "${RELEASE_TAG}" release-assets/* \
               --title "GameVault ${RELEASE_TAG}" \
               --notes-file release-notes.md
