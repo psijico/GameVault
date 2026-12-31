@@ -1,12 +1,12 @@
 {
-  "version": "1.2.0",
+  "version": "1.5.1",
   "description": "Fast, lightweight pure native Rust desktop game library & launcher for Windows (eframe/egui, zero WebView)",
   "homepage": "https://github.com/psijico/GameVault",
   "license": "MIT",
   "architecture": {
     "64bit": {
-      "url": "https://github.com/psijico/GameVault/releases/download/v1.2.0/GameVault-v1.2.0-Windows-x64.exe#/gamevault.exe",
-      "hash": "215828365f424ebff301bb5d4dc22580ec4b072e022f9483ffb2c1b56f35d406"
+      "url": "https://github.com/psijico/GameVault/releases/download/v1.5.1/GameVault-v1.5.1-Windows-x64.exe#/gamevault.exe",
+      "hash": "4b250e293048b23f36dcca7c02d8586f0347258cde5c0195071fdf722ada045b"
     }
   },
   "bin": "gamevault.exe",
