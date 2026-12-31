@@ -178,11 +178,9 @@ impl Storage {
         };
         let Ok(content) = json else { return };
         let tmp = path.with_extension(format!("tmp.{}.{}", std::process::id(), now_ms()));
-        if fs::write(&tmp, &content).is_ok() {
-            if fs::rename(&tmp, path).is_err() {
-                let _ = fs::remove_file(&tmp);
-                let _ = fs::write(path, &content);
-            }
+        if fs::write(&tmp, &content).is_ok() && fs::rename(&tmp, path).is_err() {
+            let _ = fs::remove_file(&tmp);
+            let _ = fs::write(path, &content);
         }
     }
 

@@ -2367,15 +2367,16 @@ where
             tokio::task::spawn_blocking(move || if en_riot { scan_riot() } else { vec![] }),
         );
 
-        for res in [r_steam, r_ea, r_ubi, r_epic, r_gog, r_bnet, r_xbox, r_riot] {
-            if let Ok(list) = res {
-                for g in list {
-                    if by_id.insert(g.id.clone()) {
-                        if let Some(ref d) = g.install_dir {
-                            existing_dirs.insert(d.to_lowercase());
-                        }
-                        games.push(g);
+        for list in [r_steam, r_ea, r_ubi, r_epic, r_gog, r_bnet, r_xbox, r_riot]
+            .into_iter()
+            .flatten()
+        {
+            for g in list {
+                if by_id.insert(g.id.clone()) {
+                    if let Some(ref d) = g.install_dir {
+                        existing_dirs.insert(d.to_lowercase());
                     }
+                    games.push(g);
                 }
             }
         }
@@ -2395,15 +2396,16 @@ where
             tokio::task::spawn_blocking(move || if en_bottles { scan_bottles() } else { vec![] }),
         );
 
-        for res in [r_steam, r_heroic, r_lutris, r_bottles] {
-            if let Ok(list) = res {
-                for g in list {
-                    if by_id.insert(g.id.clone()) {
-                        if let Some(ref d) = g.install_dir {
-                            existing_dirs.insert(d.to_lowercase());
-                        }
-                        games.push(g);
+        for list in [r_steam, r_heroic, r_lutris, r_bottles]
+            .into_iter()
+            .flatten()
+        {
+            for g in list {
+                if by_id.insert(g.id.clone()) {
+                    if let Some(ref d) = g.install_dir {
+                        existing_dirs.insert(d.to_lowercase());
                     }
+                    games.push(g);
                 }
             }
         }

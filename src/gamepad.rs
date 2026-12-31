@@ -34,7 +34,7 @@ fn push_dir(out: &mut Vec<GamepadEvent>, dir: NavDir) {
 
 #[cfg(windows)]
 mod platform {
-    use std::ffi::c_void;
+    use std::ffi::{c_char, c_void};
     use std::time::{Duration, Instant};
 
     use super::{push_dir, GamepadEvent, NavDir};
@@ -61,8 +61,8 @@ mod platform {
     type XInputGetStateFn = unsafe extern "system" fn(u32, *mut XInputState) -> u32;
 
     extern "system" {
-        fn LoadLibraryA(lp_lib_file_name: *const u8) -> *mut c_void;
-        fn GetProcAddress(h_module: *mut c_void, lp_proc_name: *const u8) -> *mut c_void;
+        fn LoadLibraryA(lp_lib_file_name: *const c_char) -> *mut c_void;
+        fn GetProcAddress(h_module: *mut c_void, lp_proc_name: *const c_char) -> *mut c_void;
     }
 
     const ERROR_SUCCESS: u32 = 0;
@@ -83,6 +83,8 @@ mod platform {
     pub struct GamepadPoller {
         get_state: Option<XInputGetStateFn>,
         pub connected: bool,
+        active_slot: Option<u32>,
+        next_scan: Instant,
         prev_buttons: u16,
         last_dir: NavDir,
         next_repeat: Instant,
@@ -91,16 +93,16 @@ mod platform {
     impl GamepadPoller {
         pub fn new() -> Self {
             let get_state = unsafe {
-                let dll = LoadLibraryA(b"xinput1_4.dll\0".as_ptr());
+                let dll = LoadLibraryA(c"xinput1_4.dll".as_ptr());
                 let dll = if dll.is_null() {
-                    LoadLibraryA(b"xinput9_1_0.dll\0".as_ptr())
+                    LoadLibraryA(c"xinput9_1_0.dll".as_ptr())
                 } else {
                     dll
                 };
                 if dll.is_null() {
                     None
                 } else {
-                    let proc = GetProcAddress(dll, b"XInputGetState\0".as_ptr());
+                    let proc = GetProcAddress(dll, c"XInputGetState".as_ptr());
                     if proc.is_null() {
                         None
                     } else {
@@ -112,6 +114,8 @@ mod platform {
             Self {
                 get_state,
                 connected: false,
+                active_slot: None,
+                next_scan: Instant::now(),
                 prev_buttons: 0,
                 last_dir: NavDir::None,
                 next_repeat: Instant::now(),
@@ -122,21 +126,40 @@ mod platform {
             let mut events = Vec::new();
             let Some(get_state) = self.get_state else {
                 self.connected = false;
+                self.active_slot = None;
                 return events;
             };
 
-            let mut active_state: Option<XInputGamepad> = None;
-            for idx in 0..4u32 {
+            let now = Instant::now();
+            let active_state: Option<XInputGamepad> = if let Some(slot) = self.active_slot {
                 let mut st = XInputState::default();
-                let res = unsafe { get_state(idx, &mut st) };
+                let res = unsafe { get_state(slot, &mut st) };
                 if res == ERROR_SUCCESS {
-                    active_state = Some(st.gamepad);
-                    break;
+                    Some(st.gamepad)
+                } else {
+                    None
                 }
-            }
+            } else if now >= self.next_scan {
+                self.next_scan = now + Duration::from_millis(1500);
+                let mut found = None;
+                for idx in 0..4u32 {
+                    let mut st = XInputState::default();
+                    let res = unsafe { get_state(idx, &mut st) };
+                    if res == ERROR_SUCCESS {
+                        self.active_slot = Some(idx);
+                        found = Some(st.gamepad);
+                        break;
+                    }
+                }
+                found
+            } else {
+                return events;
+            };
 
             let Some(gp) = active_state else {
                 self.connected = false;
+                self.active_slot = None;
+                self.next_scan = now + Duration::from_millis(1500);
                 self.prev_buttons = 0;
                 self.last_dir = NavDir::None;
                 return events;

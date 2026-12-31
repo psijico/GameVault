@@ -125,6 +125,94 @@ enum SettingsTab {
     Launchers,
     Data,
     Updates,
+    About,
+}
+
+#[derive(Default)]
+struct SpecsBannerCache {
+    gpu_text: String,
+    cpu_ram_text: String,
+    display_text: String,
+    disk_summary: String,
+}
+
+impl SpecsBannerCache {
+    fn from_specs(specs: &SystemSpecs) -> Self {
+        let gpu_text = specs
+            .primary_gpu
+            .as_ref()
+            .map(|g| {
+                format!(
+                    "{} · {} VRAM",
+                    g.name.replace("(R)", "").replace("(TM)", "").trim(),
+                    format_bytes(g.vram_bytes)
+                )
+            })
+            .unwrap_or_else(|| "GPU".to_string());
+        let cpu_short = specs
+            .cpu
+            .name
+            .replace("(R)", "")
+            .replace("(TM)", "")
+            .replace("13th Gen ", "")
+            .trim()
+            .to_string();
+        let cpu_ram_text = format!(
+            "{cpu_short} · {} RAM",
+            format_bytes(specs.ram.total_bytes)
+        );
+        let display_text = specs
+            .display
+            .as_ref()
+            .map(|d| format!("{}x{} @ {}Hz", d.width, d.height, d.refresh_rate))
+            .unwrap_or_default();
+        let disk_summary = specs
+            .disks
+            .iter()
+            .map(|d| format!("{} {} free", d.drive, format_bytes(d.free_bytes)))
+            .collect::<Vec<_>>()
+            .join(" · ");
+        Self {
+            gpu_text,
+            cpu_ram_text,
+            display_text,
+            disk_summary,
+        }
+    }
+}
+
+fn contains_ignore_case(haystack: &str, needle_lower: &str) -> bool {
+    if needle_lower.is_empty() {
+        return true;
+    }
+    if haystack.is_ascii() && needle_lower.is_ascii() {
+        let h = haystack.as_bytes();
+        let n = needle_lower.as_bytes();
+        if n.len() > h.len() {
+            return false;
+        }
+        return h.windows(n.len()).any(|w| w.eq_ignore_ascii_case(n));
+    }
+    haystack.to_lowercase().contains(needle_lower)
+}
+
+fn cmp_ignore_case(a: &str, b: &str) -> std::cmp::Ordering {
+    if a.is_ascii() && b.is_ascii() {
+        let mut ia = a.bytes().map(|c| c.to_ascii_lowercase());
+        let mut ib = b.bytes().map(|c| c.to_ascii_lowercase());
+        loop {
+            match (ia.next(), ib.next()) {
+                (Some(ca), Some(cb)) => match ca.cmp(&cb) {
+                    std::cmp::Ordering::Equal => continue,
+                    ord => return ord,
+                },
+                (Some(_), None) => return std::cmp::Ordering::Greater,
+                (None, Some(_)) => return std::cmp::Ordering::Less,
+                (None, None) => return std::cmp::Ordering::Equal,
+            }
+        }
+    }
+    a.to_lowercase().cmp(&b.to_lowercase())
 }
 
 #[derive(Default)]
@@ -138,10 +226,10 @@ struct SidebarCounts {
 }
 
 enum BgEvent {
-    Specs(SystemSpecs),
+    Specs(Box<SystemSpecs>),
     ScanProgress(ScanProgress),
     ScannedGames(Vec<GameEntry>),
-    GameUpdated(GameEntry),
+    GameUpdated(Box<GameEntry>),
     ScanFinished(String),
     CatalogResults(Vec<CatalogSearchResult>),
     SizesDone(usize),
@@ -394,9 +482,11 @@ struct GameVaultApp {
     filtered_indices: Vec<usize>,
     sidebar_counts: SidebarCounts,
     view_dirty: bool,
+    tray_dirty: bool,
 
     settings: AppSettings,
     specs: Option<SystemSpecs>,
+    specs_banner: Option<SpecsBannerCache>,
     playtime: PlaytimeTracker,
     last_poll: Instant,
 
@@ -485,7 +575,9 @@ impl GameVaultApp {
             filtered_indices: Vec::new(),
             sidebar_counts: SidebarCounts::default(),
             view_dirty: true,
+            tray_dirty: false,
             settings,
+            specs_banner: cached_specs.as_ref().map(SpecsBannerCache::from_specs),
             specs: cached_specs,
             playtime: PlaytimeTracker::new(),
             last_poll: Instant::now(),
@@ -710,11 +802,11 @@ impl GameVaultApp {
             }
 
             if !q.is_empty() {
-                let hit = g.title.to_lowercase().contains(&q)
-                    || g.launcher.label().to_lowercase().contains(&q)
+                let hit = contains_ignore_case(&g.title, &q)
+                    || contains_ignore_case(g.launcher.label(), &q)
                     || g.platform
                         .as_deref()
-                        .map(|p| p.to_lowercase().contains(&q))
+                        .map(|p| contains_ignore_case(p, &q))
                         .unwrap_or(false);
                 if !hit {
                     continue;
@@ -743,8 +835,7 @@ impl GameVaultApp {
                         .and_then(|m| m.rating.as_ref())
                         .and_then(|r| r.percent_positive)
                         .unwrap_or(0);
-                    pb.cmp(&pa)
-                        .then_with(|| a.title.to_lowercase().cmp(&b.title.to_lowercase()))
+                    pb.cmp(&pa).then_with(|| cmp_ignore_case(&a.title, &b.title))
                 }
                 SortKey::Metacritic => {
                     let ma = a
@@ -759,8 +850,7 @@ impl GameVaultApp {
                         .and_then(|m| m.rating.as_ref())
                         .and_then(|r| r.metacritic_score)
                         .unwrap_or(0);
-                    mb.cmp(&ma)
-                        .then_with(|| a.title.to_lowercase().cmp(&b.title.to_lowercase()))
+                    mb.cmp(&ma).then_with(|| cmp_ignore_case(&a.title, &b.title))
                 }
                 SortKey::Reviews => {
                     let ra = a
@@ -775,8 +865,7 @@ impl GameVaultApp {
                         .and_then(|m| m.rating.as_ref())
                         .map(|r| r.total_reviews)
                         .unwrap_or(0);
-                    rb.cmp(&ra)
-                        .then_with(|| a.title.to_lowercase().cmp(&b.title.to_lowercase()))
+                    rb.cmp(&ra).then_with(|| cmp_ignore_case(&a.title, &b.title))
                 }
                 SortKey::Size => b.size_bytes.unwrap_or(0).cmp(&a.size_bytes.unwrap_or(0)),
                 SortKey::Playtime => b
@@ -787,15 +876,18 @@ impl GameVaultApp {
                     .last_launched_at
                     .unwrap_or(0)
                     .cmp(&a.last_launched_at.unwrap_or(0)),
-                SortKey::Name => a.title.to_lowercase().cmp(&b.title.to_lowercase()),
+                SortKey::Name => cmp_ignore_case(&a.title, &b.title),
             }
         });
 
         self.filtered_indices = indices;
         self.sidebar_counts = counts;
         self.view_dirty = false;
-        if let Some(ref tray) = self.tray {
-            tray.refresh_menu(&self.games);
+        if self.tray_dirty {
+            self.tray_dirty = false;
+            if let Some(ref tray) = self.tray {
+                tray.refresh_menu(&self.games);
+            }
         }
     }
 
@@ -832,7 +924,7 @@ impl GameVaultApp {
             let specs = get_system_specs();
             let st = Storage::with_dir(dir);
             st.save_specs(&specs);
-            let _ = tx.send(BgEvent::Specs(specs));
+            let _ = tx.send(BgEvent::Specs(Box::new(specs)));
             ctx.request_repaint();
         });
     }
@@ -930,7 +1022,7 @@ impl GameVaultApp {
                 updated.steam_app_id = meta.steam_app_id;
             }
             updated.metadata = Some(meta);
-            let _ = tx.send(BgEvent::GameUpdated(updated));
+            let _ = tx.send(BgEvent::GameUpdated(Box::new(updated)));
             ctx.request_repaint();
         });
     }
@@ -967,7 +1059,7 @@ impl GameVaultApp {
                 });
                 m.pc_requirements = Some(reqs);
                 copy.metadata = Some(m);
-                let _ = tx.send(BgEvent::GameUpdated(copy));
+                let _ = tx.send(BgEvent::GameUpdated(Box::new(copy)));
                 ctx.request_repaint();
             }
         });
@@ -1015,7 +1107,7 @@ impl GameVaultApp {
                 if size > 0 {
                     g.size_bytes = Some(size);
                     count += 1;
-                    let _ = tx.send(BgEvent::GameUpdated(g));
+                    let _ = tx.send(BgEvent::GameUpdated(Box::new(g)));
                     ctx.request_repaint();
                 }
             }
@@ -1072,7 +1164,7 @@ impl GameVaultApp {
                     }
                 };
                 game.metadata = Some(meta);
-                let _ = tx.send(BgEvent::GameUpdated(game));
+                let _ = tx.send(BgEvent::GameUpdated(Box::new(game)));
                 let _ = tx.send(BgEvent::Toast("Metadata matched!".to_string(), false));
                 ctx.request_repaint();
             });
@@ -1144,7 +1236,7 @@ impl GameVaultApp {
                         fetch_metadata_for_game(&game, true, None, &mut cache, &storage, false)
                             .await;
                     game.metadata = Some(meta);
-                    let _ = tx.send(BgEvent::GameUpdated(game));
+                    let _ = tx.send(BgEvent::GameUpdated(Box::new(game)));
                     ctx.request_repaint();
                 });
             }
@@ -1193,6 +1285,7 @@ impl GameVaultApp {
                 self.save_library_async();
             }
             self.view_dirty = true;
+            self.tray_dirty = true;
             let msg = if let Some(loader) = vortex_loader {
                 format!("Launching {title} via {loader} (Vortex)...")
             } else if force_vanilla {
@@ -1362,7 +1455,8 @@ impl GameVaultApp {
         while let Ok(ev) = self.rx.try_recv() {
             match ev {
                 BgEvent::Specs(s) => {
-                    self.specs = Some(s);
+                    self.specs_banner = Some(SpecsBannerCache::from_specs(&s));
+                    self.specs = Some(*s);
                     self.is_refreshing_specs = false;
                 }
                 BgEvent::ScanProgress(p) => {
@@ -1374,14 +1468,17 @@ impl GameVaultApp {
                 BgEvent::ScannedGames(g) => {
                     self.games = g;
                     dirty = true;
+                    self.tray_dirty = true;
                 }
                 BgEvent::GameUpdated(updated) => {
+                    let updated = *updated;
                     if let Some(pos) = self.games.iter().position(|g| g.id == updated.id) {
                         self.games[pos] = updated;
                     } else {
                         self.games.insert(0, updated);
                     }
                     dirty = true;
+                    self.tray_dirty = true;
                 }
                 BgEvent::ScanFinished(msg) => {
                     self.is_scanning = false;
@@ -1524,7 +1621,7 @@ async fn enrich_worker(
                         games[idx].steam_app_id = Some(sid);
                     }
                     games[idx].metadata = Some(entry.metadata.clone());
-                    let _ = tx.send(BgEvent::GameUpdated(games[idx].clone()));
+                    let _ = tx.send(BgEvent::GameUpdated(Box::new(games[idx].clone())));
                     ctx.request_repaint();
                     continue;
                 }
@@ -1617,7 +1714,7 @@ async fn enrich_worker(
             total_to_enrich: total,
             message: format!("Syncing ({done}/{total}): {title}"),
         }));
-        let _ = tx.send(BgEvent::GameUpdated(games[idx].clone()));
+        let _ = tx.send(BgEvent::GameUpdated(Box::new(games[idx].clone())));
         ctx.request_repaint();
 
         if done % 8 == 0 {
@@ -2310,6 +2407,7 @@ impl eframe::App for GameVaultApp {
                             self.save_library_async();
                         }
                         self.view_dirty = true;
+                        self.tray_dirty = true;
                         self.push_toast(format!("Launching {title}..."), false);
                     }
                 }
@@ -2636,18 +2734,18 @@ impl eframe::App for GameVaultApp {
                             self.selected_game_id = None;
                             self.view_dirty = true;
                         }
-                        if self.sidebar_counts.hidden > 0 || self.scope == Scope::Hidden {
-                            if sidebar_row(
+                        if (self.sidebar_counts.hidden > 0 || self.scope == Scope::Hidden)
+                            && sidebar_row(
                                 ui,
                                 self.scope == Scope::Hidden,
                                 "Hidden",
                                 Some(self.sidebar_counts.hidden),
                                 TEXT_MUTED,
-                            ) {
-                                self.scope = Scope::Hidden;
-                                self.selected_game_id = None;
-                                self.view_dirty = true;
-                            }
+                            )
+                        {
+                            self.scope = Scope::Hidden;
+                            self.selected_game_id = None;
+                            self.view_dirty = true;
                         }
 
                         ui.add_space(8.0);
@@ -2961,7 +3059,13 @@ impl eframe::App for GameVaultApp {
                 });
         }
 
-        if self.is_scanning || self.playtime.active().is_some() {
+        if !self.toasts.is_empty() {
+            let now = Instant::now();
+            if let Some(soonest) = self.toasts.iter().map(|t| t.until).min() {
+                ctx.request_repaint_after(soonest.saturating_duration_since(now));
+            }
+        }
+        if self.is_scanning {
             ctx.request_repaint_after(Duration::from_millis(500));
         }
     }
@@ -2969,40 +3073,9 @@ impl eframe::App for GameVaultApp {
 
 impl GameVaultApp {
     fn render_library_grid(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
-        // Compact My PC Banner on All Games home screen
+        // Compact My PC Banner on All Games home screen (cached strings — zero per-frame allocs)
         if self.scope == Scope::All {
-            if let Some(specs) = self.specs.clone() {
-                let gpu_text = specs
-                    .primary_gpu
-                    .as_ref()
-                    .map(|g| {
-                        format!(
-                            "{} · {} VRAM",
-                            g.name.replace("(R)", "").replace("(TM)", "").trim(),
-                            format_bytes(g.vram_bytes)
-                        )
-                    })
-                    .unwrap_or_else(|| "GPU".to_string());
-                let cpu_short = specs
-                    .cpu
-                    .name
-                    .replace("(R)", "")
-                    .replace("(TM)", "")
-                    .replace("13th Gen ", "")
-                    .trim()
-                    .to_string();
-                let disk_summary: String = specs
-                    .disks
-                    .iter()
-                    .map(|d| format!("{} {} free", d.drive, format_bytes(d.free_bytes)))
-                    .collect::<Vec<_>>()
-                    .join(" · ");
-                let disp = specs
-                    .display
-                    .as_ref()
-                    .map(|d| format!("{}x{} @ {}Hz", d.width, d.height, d.refresh_rate))
-                    .unwrap_or_default();
-
+            if let Some(ref banner) = self.specs_banner {
                 const BANNER_ROW_H: f32 = 28.0;
 
                 egui::Frame::new()
@@ -3063,7 +3136,7 @@ impl GameVaultApp {
                                         );
                                         ui.add(
                                             egui::Label::new(
-                                                RichText::new(gpu_text)
+                                                RichText::new(&banner.gpu_text)
                                                     .size(12.5)
                                                     .strong()
                                                     .color(TEXT_PRIMARY),
@@ -3082,17 +3155,16 @@ impl GameVaultApp {
                                         );
                                         ui.add(
                                             egui::Label::new(
-                                                RichText::new(format!(
-                                                    "{cpu_short} · {} RAM",
-                                                    format_bytes(specs.ram.total_bytes)
-                                                ))
-                                                .size(12.0)
-                                                .color(TEXT_MUTED),
+                                                RichText::new(&banner.cpu_ram_text)
+                                                    .size(12.0)
+                                                    .color(TEXT_MUTED),
                                             )
                                             .truncate()
                                             .selectable(false),
                                         );
-                                        if !disp.is_empty() && ui.available_width() > 110.0 {
+                                        if !banner.display_text.is_empty()
+                                            && ui.available_width() > 110.0
+                                        {
                                             ui.add(
                                                 egui::Label::new(
                                                     RichText::new("|")
@@ -3104,7 +3176,7 @@ impl GameVaultApp {
                                             );
                                             ui.add(
                                                 egui::Label::new(
-                                                    RichText::new(disp)
+                                                    RichText::new(&banner.display_text)
                                                         .size(12.0)
                                                         .color(TEXT_MUTED),
                                                 )
@@ -3112,7 +3184,9 @@ impl GameVaultApp {
                                                 .selectable(false),
                                             );
                                         }
-                                        if !disk_summary.is_empty() && ui.available_width() > 60.0 {
+                                        if !banner.disk_summary.is_empty()
+                                            && ui.available_width() > 60.0
+                                        {
                                             ui.add(
                                                 egui::Label::new(
                                                     RichText::new("|")
@@ -3124,7 +3198,7 @@ impl GameVaultApp {
                                             );
                                             ui.add(
                                                 egui::Label::new(
-                                                    RichText::new(disk_summary)
+                                                    RichText::new(&banner.disk_summary)
                                                         .size(12.0)
                                                         .color(ACCENT_SKY),
                                                 )
@@ -3305,7 +3379,7 @@ impl GameVaultApp {
         let footer_h = 88.0_f32;
         let card_h = poster_h + footer_h;
         let row_h = card_h + spacing;
-        let num_rows = (self.filtered_indices.len() + cols - 1) / cols;
+        let num_rows = self.filtered_indices.len().div_ceil(cols);
 
         let accent = self.accent();
         let collections_list = self.settings.collections.clone();
@@ -3509,15 +3583,16 @@ impl GameVaultApp {
                             }
 
                             // Mode badge (Multiplayer / Zombies) & Vortex badge
-                            let tl = game.title.to_lowercase();
                             let mut has_mode_badge = false;
-                            if let Some((lbl, col)) = if tl.contains("multiplayer") {
-                                Some(("MULTIPLAYER", ACCENT_SKY))
-                            } else if tl.contains("zombies") {
-                                Some(("ZOMBIES", ACCENT_EMERALD))
-                            } else {
-                                None
-                            } {
+                            if let Some((lbl, col)) =
+                                if contains_ignore_case(&game.title, "multiplayer") {
+                                    Some(("MULTIPLAYER", ACCENT_SKY))
+                                } else if contains_ignore_case(&game.title, "zombies") {
+                                    Some(("ZOMBIES", ACCENT_EMERALD))
+                                } else {
+                                    None
+                                }
+                            {
                                 has_mode_badge = true;
                                 let m_galley = ui.painter().layout_no_wrap(
                                     lbl.to_string(),
@@ -4717,10 +4792,8 @@ impl GameVaultApp {
                 self.push_toast("Saved launch options & notes", false);
             }
         }
-        if action_folder {
-            if !open_folder(&game) {
-                self.push_toast("Install folder not found on disk", true);
-            }
+        if action_folder && !open_folder(&game) {
+            self.push_toast("Install folder not found on disk", true);
         }
         if action_uninstall {
             let r = uninstall_game(&game);
@@ -4852,16 +4925,16 @@ impl GameVaultApp {
             }
         }
 
-        most_played.sort_by(|a, b| b.2.cmp(&a.2));
+        most_played.sort_by_key(|a| std::cmp::Reverse(a.2));
         most_played.truncate(6);
-        top_rated.sort_by(|a, b| b.2.cmp(&a.2).then_with(|| a.1.to_lowercase().cmp(&b.1.to_lowercase())));
+        top_rated.sort_by(|a, b| b.2.cmp(&a.2).then_with(|| cmp_ignore_case(&a.1, &b.1)));
         top_rated.truncate(6);
-        recent_sessions.sort_by(|a, b| b.3.cmp(&a.3));
+        recent_sessions.sort_by_key(|a| std::cmp::Reverse(a.3));
         recent_sessions.truncate(10);
 
         let avg_rating = (rating_cnt > 0).then(|| (rating_sum as f64 / rating_cnt as f64).round() as u32);
         let mut sorted_launchers: Vec<(LauncherId, usize)> = launcher_counts.into_iter().collect();
-        sorted_launchers.sort_by(|a, b| b.1.cmp(&a.1));
+        sorted_launchers.sort_by_key(|a| std::cmp::Reverse(a.1));
         let max_launcher = sorted_launchers.first().map(|x| x.1).unwrap_or(1).max(1);
         let collections_list = self.settings.collections.clone();
 
@@ -5949,7 +6022,7 @@ impl GameVaultApp {
                     .corner_radius(CornerRadius::same(10))
                     .inner_margin(Margin::same(4))
                     .show(ui, |ui| {
-                        let tab_w = ((inner_w - 8.0) - 12.0) / 4.0;
+                        let tab_w = ((inner_w - 8.0) - 16.0) / 5.0;
                         ui.horizontal(|ui| {
                             ui.spacing_mut().item_spacing.x = 4.0;
                             for (tab, lbl) in [
@@ -5957,6 +6030,7 @@ impl GameVaultApp {
                                 (SettingsTab::Launchers, "Launchers"),
                                 (SettingsTab::Data, "Data & Backup"),
                                 (SettingsTab::Updates, "Updates"),
+                                (SettingsTab::About, "About"),
                             ] {
                                 let active = self.settings_tab == tab;
                                 let (trect, tresp) = ui.allocate_exact_size(
@@ -6708,6 +6782,214 @@ impl GameVaultApp {
                                     }
                                 });
                             }
+
+                            SettingsTab::About => {
+                                let total_games = self
+                                    .games
+                                    .iter()
+                                    .filter(|g| !g.is_tool.unwrap_or(false))
+                                    .count();
+                                let vortex_games = self
+                                    .games
+                                    .iter()
+                                    .filter(|g| !g.is_tool.unwrap_or(false) && g.vortex.is_some())
+                                    .count();
+                                let platform_lbl = if cfg!(windows) {
+                                    "Windows x64"
+                                } else if cfg!(target_os = "linux") {
+                                    "Linux x64"
+                                } else {
+                                    "Desktop"
+                                };
+
+                                // Card 1: App Identity & Specs
+                                glass_card_sized(ui, card_w, 0.0, |ui| {
+                                    ui.horizontal(|ui| {
+                                        ui.spacing_mut().item_spacing.x = 8.0;
+                                        ui.label(
+                                            RichText::new("GameVault")
+                                                .size(20.0)
+                                                .strong()
+                                                .color(Color32::WHITE),
+                                        );
+                                        egui::Frame::new()
+                                            .fill(rgba(accent.r(), accent.g(), accent.b(), 26))
+                                            .stroke(Stroke::new(
+                                                1.0_f32,
+                                                rgba(accent.r(), accent.g(), accent.b(), 90),
+                                            ))
+                                            .corner_radius(CornerRadius::same(6))
+                                            .inner_margin(Margin::symmetric(7, 2))
+                                            .show(ui, |ui| {
+                                                ui.label(
+                                                    RichText::new(format!("v{CURRENT_VERSION}"))
+                                                        .size(11.0)
+                                                        .strong()
+                                                        .color(accent),
+                                                );
+                                            });
+                                        egui::Frame::new()
+                                            .fill(rgba(52, 211, 153, 24))
+                                            .stroke(Stroke::new(
+                                                1.0_f32,
+                                                rgba(52, 211, 153, 95),
+                                            ))
+                                            .corner_radius(CornerRadius::same(6))
+                                            .inner_margin(Margin::symmetric(7, 2))
+                                            .show(ui, |ui| {
+                                                ui.label(
+                                                    RichText::new("NATIVE RUST")
+                                                        .size(10.0)
+                                                        .strong()
+                                                        .color(ACCENT_EMERALD),
+                                                );
+                                            });
+                                    });
+                                    ui.add_space(6.0);
+                                    ui.label(
+                                        RichText::new(
+                                            "Every installed game, emulator, and Vortex mod setup — in one fast, private native desktop library.",
+                                        )
+                                        .size(12.5)
+                                        .color(TEXT_SECONDARY),
+                                    );
+                                    ui.add_space(12.0);
+                                    ui.separator();
+                                    ui.add_space(10.0);
+
+                                    let lib_summary = if vortex_games > 0 {
+                                        format!("{total_games} games · {vortex_games} Vortex-modded")
+                                    } else {
+                                        format!("{total_games} games")
+                                    };
+                                    let rows: [(&str, String); 6] = [
+                                        ("VERSION", format!("v{CURRENT_VERSION}")),
+                                        ("PLATFORM", platform_lbl.to_string()),
+                                        ("ENGINE", "Pure Rust · eframe / egui".to_string()),
+                                        ("LICENSE", "MIT Open Source".to_string()),
+                                        ("AUTHOR", "psijico".to_string()),
+                                        ("LIBRARY", lib_summary),
+                                    ];
+                                    let col_gap = 12.0_f32;
+                                    let half_w = ((ui.available_width() - col_gap) * 0.5).max(120.0);
+                                    for pair in rows.chunks(2) {
+                                        ui.horizontal(|ui| {
+                                            ui.spacing_mut().item_spacing.x = col_gap;
+                                            for (k, v) in pair {
+                                                ui.allocate_ui(Vec2::new(half_w, 34.0), |ui| {
+                                                    ui.vertical(|ui| {
+                                                        ui.spacing_mut().item_spacing.y = 1.0;
+                                                        ui.label(
+                                                            RichText::new(*k)
+                                                                .size(9.5)
+                                                                .strong()
+                                                                .color(TEXT_MUTED),
+                                                        );
+                                                        ui.label(
+                                                            RichText::new(v)
+                                                                .size(12.5)
+                                                                .color(TEXT_PRIMARY),
+                                                        );
+                                                    });
+                                                });
+                                            }
+                                        });
+                                        ui.add_space(4.0);
+                                    }
+                                });
+
+                                ui.add_space(10.0);
+
+                                // Card 2: Links & Community
+                                glass_card_sized(ui, card_w, 0.0, |ui| {
+                                    ui.label(
+                                        RichText::new("LINKS & COMMUNITY")
+                                            .size(10.5)
+                                            .strong()
+                                            .color(TEXT_MUTED),
+                                    );
+                                    ui.add_space(8.0);
+                                    ui.horizontal_wrapped(|ui| {
+                                        ui.spacing_mut().item_spacing = Vec2::new(8.0, 8.0);
+                                        for (lbl, url) in [
+                                            (
+                                                "GitHub Repository",
+                                                "https://github.com/psijico/GameVault",
+                                            ),
+                                            (
+                                                "Releases & Changelog",
+                                                "https://github.com/psijico/GameVault/releases",
+                                            ),
+                                            (
+                                                "Report an Issue",
+                                                "https://github.com/psijico/GameVault/issues",
+                                            ),
+                                            (
+                                                "MIT License",
+                                                "https://github.com/psijico/GameVault/blob/main/LICENSE",
+                                            ),
+                                        ] {
+                                            if ui
+                                                .add(
+                                                    egui::Button::new(
+                                                        RichText::new(lbl)
+                                                            .size(12.5)
+                                                            .color(accent),
+                                                    )
+                                                    .fill(rgba(
+                                                        accent.r(),
+                                                        accent.g(),
+                                                        accent.b(),
+                                                        20,
+                                                    ))
+                                                    .stroke(Stroke::new(
+                                                        1.0_f32,
+                                                        rgba(
+                                                            accent.r(),
+                                                            accent.g(),
+                                                            accent.b(),
+                                                            75,
+                                                        ),
+                                                    ))
+                                                    .corner_radius(CornerRadius::same(8)),
+                                                )
+                                                .on_hover_text(url)
+                                                .clicked()
+                                            {
+                                                let _ = open_external(url);
+                                            }
+                                        }
+                                    });
+                                });
+
+                                ui.add_space(10.0);
+
+                                // Card 3: Privacy & Credits
+                                glass_card_sized(ui, card_w, 0.0, |ui| {
+                                    ui.label(
+                                        RichText::new("PRIVACY & CREDITS")
+                                            .size(10.5)
+                                            .strong()
+                                            .color(TEXT_MUTED),
+                                    );
+                                    ui.add_space(6.0);
+                                    ui.label(
+                                        RichText::new(
+                                            "Zero accounts, zero telemetry, zero background bloat. All library data, notes, and playtime stay locally on your device.",
+                                        )
+                                        .size(12.5)
+                                        .color(TEXT_SECONDARY),
+                                    );
+                                    ui.add_space(6.0);
+                                    ui.label(
+                                        RichText::new(
+                                            "Network requests are only used to fetch game artwork/metadata (Steam, GOG, Nintendo, Lutris) and check GitHub Releases for updates. GameVault is not affiliated with Valve, Epic, GOG, Ubisoft, EA, Riot, Microsoft, Nexus Mods / Vortex, or Nintendo.",
+                                        )
+                                        .size(11.5)
+                                        .color(TEXT_MUTED),
+                                    );
+                                });
+                            }
                         }
                     });
             });
@@ -6725,10 +7007,8 @@ impl GameVaultApp {
         if changed {
             self.storage.save_settings(&self.settings);
         }
-        if open_data_dir {
-            if !open_directory_path(&self.storage.base_dir) {
-                self.push_toast("Could not open data folder", true);
-            }
+        if open_data_dir && !open_directory_path(&self.storage.base_dir) {
+            self.push_toast("Could not open data folder", true);
         }
         if export_backup {
             if let Some(p) = rfd::FileDialog::new()
@@ -6754,6 +7034,7 @@ impl GameVaultApp {
                         self.storage.save_settings(&self.settings);
                         self.save_library_async();
                         self.view_dirty = true;
+                        self.tray_dirty = true;
                         self.push_toast(
                             format!("Restored {} games from backup!", self.games.len()),
                             false,

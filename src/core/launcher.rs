@@ -272,15 +272,15 @@ pub fn launch_game_with_mode(game: &GameEntry, force_vanilla: bool) -> ActionRes
     // 1. URI launches (Steam, Heroic, Lutris, Bottles, Xbox AppsFolder)
     if let Some(uri) = &game.launch_uri {
         #[cfg(windows)]
-        if uri.starts_with(r"shell:AppsFolder\") {
-            if Command::new("explorer.exe").arg(uri).spawn().is_ok() {
-                return ActionResult {
-                    ok: true,
-                    method: Some("appsFolder".to_string()),
-                    error: None,
-                    pid: None,
-                };
-            }
+        if uri.starts_with(r"shell:AppsFolder\")
+            && Command::new("explorer.exe").arg(uri).spawn().is_ok()
+        {
+            return ActionResult {
+                ok: true,
+                method: Some("appsFolder".to_string()),
+                error: None,
+                pid: None,
+            };
         }
         #[cfg(not(windows))]
         if uri.starts_with("bottles://run/") {
@@ -305,15 +305,16 @@ pub fn launch_game_with_mode(game: &GameEntry, force_vanilla: bool) -> ActionRes
                 }
             }
         }
-        if !uri.starts_with("shell:") && !uri.starts_with("bottles://") {
-            if open_external(uri).is_ok() {
-                return ActionResult {
-                    ok: true,
-                    method: Some("uri".to_string()),
-                    error: None,
-                    pid: None,
-                };
-            }
+        if !uri.starts_with("shell:")
+            && !uri.starts_with("bottles://")
+            && open_external(uri).is_ok()
+        {
+            return ActionResult {
+                ok: true,
+                method: Some("uri".to_string()),
+                error: None,
+                pid: None,
+            };
         }
     }
 

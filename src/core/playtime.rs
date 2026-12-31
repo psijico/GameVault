@@ -209,39 +209,46 @@ impl PlaytimeTracker {
     /// Native sysinfo process check — stops within <=1s of the game .exe closing.
     pub fn poll(&mut self) -> Option<(String, PlaySession)> {
         let active = self.active.as_ref()?;
+
+        if let Some(pid) = self.spawned_pid {
+            let target_pid = Pid::from_u32(pid);
+            self.sys.refresh_processes_specifics(
+                ProcessesToUpdate::Some(&[target_pid]),
+                true,
+                ProcessRefreshKind::nothing(),
+            );
+            if self.sys.process(target_pid).is_some() {
+                self.saw_running = true;
+                return None;
+            }
+            // Spawned PID exited — clear it and fall through to check child processes in install_dir
+            self.spawned_pid = None;
+        }
+
         self.sys.refresh_processes_specifics(
             ProcessesToUpdate::All,
             true,
             ProcessRefreshKind::nothing().with_exe(UpdateKind::OnlyIfNotSet),
         );
 
-        let pid_alive = self
-            .spawned_pid
-            .map(|pid| self.sys.process(Pid::from_u32(pid)).is_some())
-            .unwrap_or(false);
-
-        let exe_alive = if pid_alive {
-            true
-        } else {
-            self.sys.processes().values().any(|p| {
-                let name = p.name().to_string_lossy().to_lowercase();
-                if IGNORED_PROCS.contains(&name.as_str()) {
-                    return false;
-                }
-                if self.target_exes.contains(&name) {
-                    return true;
-                }
-                if let Some(ref prefix) = self.install_dir_norm {
-                    if let Some(exe_path) = p.exe() {
-                        let norm = exe_path.to_string_lossy().replace('\\', "/").to_lowercase();
-                        if norm.starts_with(prefix) {
-                            return true;
-                        }
+        let exe_alive = self.sys.processes().values().any(|p| {
+            let name = p.name().to_string_lossy().to_lowercase();
+            if IGNORED_PROCS.contains(&name.as_str()) {
+                return false;
+            }
+            if self.target_exes.contains(&name) {
+                return true;
+            }
+            if let Some(ref prefix) = self.install_dir_norm {
+                if let Some(exe_path) = p.exe() {
+                    let norm = exe_path.to_string_lossy().replace('\\', "/").to_lowercase();
+                    if norm.starts_with(prefix) {
+                        return true;
                     }
                 }
-                false
-            })
-        };
+            }
+            false
+        });
 
         if exe_alive {
             self.saw_running = true;

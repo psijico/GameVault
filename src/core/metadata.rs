@@ -462,20 +462,23 @@ pub async fn fetch_steam_metadata_with_assets(
         .filter(|e| e.get("success").and_then(|v| v.as_bool()).unwrap_or(false))
         .and_then(|e| e.get("data"));
 
-    if (resolved.cover_url.is_none() || is_portrait_stub(resolved.cover_url.as_deref()))
-        && game_title.is_some()
-    {
-        let title = game_title.unwrap();
-        let stripped = RE_MODE_SUFFIX.replace(title, "").trim().to_string();
-        if !stripped.is_empty() && stripped != title {
-            if let Some(base_id) = resolve_steam_app_id(&stripped, 0.72).await {
-                if base_id != app_id {
-                    let bmap = fetch_steam_store_assets_batch(&[base_id]).await;
-                    if let Some(ba) = bmap.get(&base_id) {
-                        if ba.cover_url.is_some() {
-                            resolved.cover_url = ba.cover_url.clone();
-                            resolved.cover_fallback_url = ba.cover_fallback_url.clone().or(resolved.cover_fallback_url);
-                            resolved.hero_url = resolved.hero_url.or_else(|| ba.hero_url.clone());
+    if resolved.cover_url.is_none() || is_portrait_stub(resolved.cover_url.as_deref()) {
+        if let Some(title) = game_title {
+            let stripped = RE_MODE_SUFFIX.replace(title, "").trim().to_string();
+            if !stripped.is_empty() && stripped != title {
+                if let Some(base_id) = resolve_steam_app_id(&stripped, 0.72).await {
+                    if base_id != app_id {
+                        let bmap = fetch_steam_store_assets_batch(&[base_id]).await;
+                        if let Some(ba) = bmap.get(&base_id) {
+                            if ba.cover_url.is_some() {
+                                resolved.cover_url = ba.cover_url.clone();
+                                resolved.cover_fallback_url = ba
+                                    .cover_fallback_url
+                                    .clone()
+                                    .or(resolved.cover_fallback_url);
+                                resolved.hero_url =
+                                    resolved.hero_url.or_else(|| ba.hero_url.clone());
+                            }
                         }
                     }
                 }
@@ -1117,8 +1120,5 @@ pub fn needs_asset_upgrade(game: &GameEntry) -> bool {
             return true;
         }
     }
-    if m.source == MetadataSource::Nintendo && !is_nintendo_likely(game) {
-        return true;
-    }
-    false
+    m.source == MetadataSource::Nintendo && !is_nintendo_likely(game)
 }

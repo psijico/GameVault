@@ -33,23 +33,36 @@ static COVER_HTTP: Lazy<Client> = Lazy::new(|| {
         .expect("Failed to build cover HTTP client")
 });
 
-fn fnv1a_hex(input: &str) -> String {
+fn fnv1a_u64(input: &str) -> u64 {
     let mut hash: u64 = 0xcbf29ce484222325;
     for b in input.as_bytes() {
         hash ^= *b as u64;
         hash = hash.wrapping_mul(0x100000001b3);
     }
-    format!("{hash:016x}")
+    hash
+}
+
+fn cover_key_src(game: &GameEntry) -> Option<&str> {
+    if let Some(m) = &game.metadata {
+        if let Some(c) = m.cover_url.as_deref().filter(|s| !s.is_empty()) {
+            return Some(c);
+        }
+        if let Some(f) = m.cover_fallback_url.as_deref().filter(|s| !s.is_empty()) {
+            return Some(f);
+        }
+    }
+    game.local_icon_path.as_deref().filter(|p| !p.is_empty())
 }
 
 struct CoverTarget {
-    key: String,
+    key: u64,
+    hex: String,
     primary_url: Option<String>,
     fallback_url: Option<String>,
     local_path: Option<String>,
 }
 
-fn cover_target(game: &GameEntry) -> Option<CoverTarget> {
+fn cover_target(game: &GameEntry, key: u64) -> Option<CoverTarget> {
     let mut primary_url = None;
     let mut fallback_url = None;
     if let Some(m) = &game.metadata {
@@ -70,13 +83,12 @@ fn cover_target(game: &GameEntry) -> Option<CoverTarget> {
         .filter(|p| !p.is_empty())
         .cloned();
 
-    let key_src = primary_url
-        .as_deref()
-        .or(fallback_url.as_deref())
-        .or(local_path.as_deref())?;
-    let key = fnv1a_hex(key_src);
+    if primary_url.is_none() && fallback_url.is_none() && local_path.is_none() {
+        return None;
+    }
     Some(CoverTarget {
         key,
+        hex: format!("{key:016x}"),
         primary_url,
         fallback_url,
         local_path,
@@ -266,24 +278,18 @@ fn decode_and_resize(bytes: &[u8]) -> Option<(egui::ColorImage, Vec<u8>)> {
         jpeg_bytes.clear();
     }
 
-    let mut rgba_raw = Vec::with_capacity((COVER_W * COVER_H * 4) as usize);
-    for p in final_rgb.pixels() {
-        rgba_raw.extend_from_slice(&[p[0], p[1], p[2], 255]);
-    }
-    let color_image = egui::ColorImage::from_rgba_unmultiplied(
-        [COVER_W as usize, COVER_H as usize],
-        &rgba_raw,
-    );
+    let color_image =
+        egui::ColorImage::from_rgb([COVER_W as usize, COVER_H as usize], final_rgb.as_raw());
     Some((color_image, jpeg_bytes))
 }
 
 fn decode_cached_jpeg(path: &Path) -> Option<egui::ColorImage> {
     let bytes = fs::read(path).ok()?;
     let img = image::load_from_memory(&bytes).ok()?;
-    let w = img.width() as usize;
-    let h = img.height() as usize;
-    let rgba = img.to_rgba8();
-    Some(egui::ColorImage::from_rgba_unmultiplied([w, h], rgba.as_raw()))
+    let rgb = img.to_rgb8();
+    let w = rgb.width() as usize;
+    let h = rgb.height() as usize;
+    Some(egui::ColorImage::from_rgb([w, h], rgb.as_raw()))
 }
 
 fn atomic_write_bytes(path: &Path, bytes: &[u8]) {
@@ -294,11 +300,9 @@ fn atomic_write_bytes(path: &Path, bytes: &[u8]) {
         let _ = fs::create_dir_all(parent);
     }
     let tmp = path.with_extension(format!("tmp.{}", std::process::id()));
-    if fs::write(&tmp, bytes).is_ok() {
-        if fs::rename(&tmp, path).is_err() {
-            let _ = fs::remove_file(&tmp);
-            let _ = fs::write(path, bytes);
-        }
+    if fs::write(&tmp, bytes).is_ok() && fs::rename(&tmp, path).is_err() {
+        let _ = fs::remove_file(&tmp);
+        let _ = fs::write(path, bytes);
     }
 }
 
@@ -315,11 +319,11 @@ async fn download_bytes(url: &str) -> Option<Vec<u8>> {
 }
 
 pub struct CoverCache {
-    textures: HashMap<String, egui::TextureHandle>,
-    in_flight: HashSet<String>,
-    failed: HashSet<String>,
-    ready_tx: Sender<(String, Option<egui::ColorImage>)>,
-    ready_rx: Receiver<(String, Option<egui::ColorImage>)>,
+    textures: HashMap<u64, egui::TextureHandle>,
+    in_flight: HashSet<u64>,
+    failed: HashSet<u64>,
+    ready_tx: Sender<(u64, Option<egui::ColorImage>)>,
+    ready_rx: Receiver<(u64, Option<egui::ColorImage>)>,
     covers_dir: PathBuf,
     sem: Arc<Semaphore>,
 }
@@ -363,7 +367,11 @@ impl CoverCache {
             match self.ready_rx.try_recv() {
                 Ok((key, Some(img))) => {
                     self.in_flight.remove(&key);
-                    let handle = ctx.load_texture(key.clone(), img, egui::TextureOptions::LINEAR);
+                    let handle = ctx.load_texture(
+                        format!("tex:{key:016x}"),
+                        img,
+                        egui::TextureOptions::LINEAR,
+                    );
                     self.textures.insert(key, handle);
                     uploaded += 1;
                 }
@@ -388,16 +396,18 @@ impl CoverCache {
         rt: &tokio::runtime::Runtime,
         ctx: &egui::Context,
     ) -> Option<egui::TextureId> {
-        let target = cover_target(game)?;
-        if let Some(handle) = self.textures.get(&target.key) {
+        let key_src = cover_key_src(game)?;
+        let key = fnv1a_u64(key_src) & !(1u64 << 63);
+        if let Some(handle) = self.textures.get(&key) {
             return Some(handle.id());
         }
-        if self.in_flight.contains(&target.key) || self.failed.contains(&target.key) {
+        if self.in_flight.contains(&key) || self.failed.contains(&key) {
             return None;
         }
+        let target = cover_target(game, key)?;
 
-        self.in_flight.insert(target.key.clone());
-        let cache_path = self.covers_dir.join(format!("{}.jpg", target.key));
+        self.in_flight.insert(target.key);
+        let cache_path = self.covers_dir.join(format!("{}.jpg", target.hex));
         let tx = self.ready_tx.clone();
         let sem = Arc::clone(&self.sem);
         let ctx_clone = ctx.clone();
@@ -493,23 +503,11 @@ impl CoverCache {
         rt: &tokio::runtime::Runtime,
         ctx: &egui::Context,
     ) -> Option<egui::TextureId> {
-        let hash = fnv1a_hex(url);
-        let (key, fname, max_w, max_h, quality) = if full_res {
-            (
-                format!("ss:f:{hash}"),
-                format!("ss_full_{hash}.jpg"),
-                1280u32,
-                720u32,
-                90u8,
-            )
+        let hash = fnv1a_u64(url);
+        let key = if full_res {
+            (hash & !(1u64 << 62)) | (1u64 << 63)
         } else {
-            (
-                format!("ss:t:{hash}"),
-                format!("ss_thumb_{hash}.jpg"),
-                480u32,
-                270u32,
-                85u8,
-            )
+            hash | (1u64 << 63) | (1u64 << 62)
         };
         if let Some(handle) = self.textures.get(&key) {
             return Some(handle.id());
@@ -517,7 +515,13 @@ impl CoverCache {
         if self.in_flight.contains(&key) || self.failed.contains(&key) {
             return None;
         }
-        self.in_flight.insert(key.clone());
+        self.in_flight.insert(key);
+
+        let (fname, max_w, max_h, quality) = if full_res {
+            (format!("ss_full_{hash:016x}.jpg"), 1280u32, 720u32, 90u8)
+        } else {
+            (format!("ss_thumb_{hash:016x}.jpg"), 480u32, 270u32, 85u8)
+        };
 
         let ss_dir = self.covers_dir.join("screenshots");
         let cache_path = ss_dir.join(fname);
@@ -556,11 +560,7 @@ impl CoverCache {
                         atomic_write_bytes(&save_path, &jpeg);
                     }
                     let (w, h) = (rgb.width() as usize, rgb.height() as usize);
-                    let mut rgba_raw = Vec::with_capacity(w * h * 4);
-                    for p in rgb.pixels() {
-                        rgba_raw.extend_from_slice(&[p[0], p[1], p[2], 255]);
-                    }
-                    Some(egui::ColorImage::from_rgba_unmultiplied([w, h], &rgba_raw))
+                    Some(egui::ColorImage::from_rgb([w, h], rgb.as_raw()))
                 })
                 .await
                 {
